@@ -5,7 +5,6 @@ import {
   text,
   timestamp,
   jsonb,
-  boolean,
   integer,
   uniqueIndex,
   index,
