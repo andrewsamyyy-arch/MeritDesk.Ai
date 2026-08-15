@@ -1,5 +1,13 @@
+import Link from "next/link";
 import { OrganizationSwitcher, UserButton, CreateOrganization } from "@clerk/nextjs";
 import { getCurrentTenant, NoActiveTenantError } from "@/lib/tenant";
+
+const NAV_LINKS = [
+  ["/", "Dashboard"],
+  ["/matters", "Matters"],
+  ["/clients", "Clients"],
+  ["/practice-profile", "Practice Profile"],
+] as const;
 
 export default async function AppLayout({ children }: { children: React.ReactNode }) {
   let tenantResolved = true;
@@ -18,7 +26,18 @@ export default async function AppLayout({ children }: { children: React.ReactNod
   return (
     <div className="flex min-h-full flex-1 flex-col">
       <header className="flex items-center justify-between border-b border-black/10 px-6 py-3 dark:border-white/10">
-        <span className="font-semibold">Nisreen Mousa Law — Practice Platform</span>
+        <div className="flex items-center gap-6">
+          <span className="font-semibold">Nisreen Mousa Law — Practice Platform</span>
+          {tenantResolved && (
+            <nav className="flex items-center gap-4 text-sm text-black/70 dark:text-white/70">
+              {NAV_LINKS.map(([href, label]) => (
+                <Link key={href} href={href} className="hover:text-black dark:hover:text-white">
+                  {label}
+                </Link>
+              ))}
+            </nav>
+          )}
+        </div>
         <div className="flex items-center gap-4">
           <OrganizationSwitcher hidePersonal afterCreateOrganizationUrl="/" afterSelectOrganizationUrl="/" />
           <UserButton />
