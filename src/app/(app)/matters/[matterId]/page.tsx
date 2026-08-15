@@ -2,9 +2,11 @@ import { notFound } from "next/navigation";
 import { getCurrentTenant } from "@/lib/tenant";
 import { getMatter, listMatterParties, listClients } from "@/lib/matters/service";
 import { listDocuments } from "@/lib/documents/service";
+import { listSkillRuns } from "@/lib/skill-runs/service";
 import { matterPartyRoleEnum } from "@/db/schema";
 import { addMatterPartyAction } from "../actions";
 import { DocumentUploader } from "./DocumentUploader";
+import { SkillRunPanel } from "./SkillRunPanel";
 
 async function addPartyFromForm(formData: FormData) {
   "use server";
@@ -28,10 +30,11 @@ export default async function MatterDetailPage({
   const matter = await getMatter(tenant.id, matterId);
   if (!matter) notFound();
 
-  const [parties, allClients, docs] = await Promise.all([
+  const [parties, allClients, docs, skillRunRows] = await Promise.all([
     listMatterParties(tenant.id, matterId),
     listClients(tenant.id),
     listDocuments(tenant.id, matterId),
+    listSkillRuns(tenant.id, matterId),
   ]);
 
   return (
@@ -91,6 +94,8 @@ export default async function MatterDetailPage({
         </ul>
         <DocumentUploader matterId={matterId} />
       </section>
+
+      <SkillRunPanel matterId={matterId} runs={skillRunRows} />
     </div>
   );
 }
