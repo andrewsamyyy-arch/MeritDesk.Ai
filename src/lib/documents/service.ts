@@ -1,8 +1,9 @@
 import "server-only";
+import crypto from "node:crypto";
 import { and, desc, eq } from "drizzle-orm";
 import { withTenantContext } from "@/db/client";
 import { documents, documentTypeEnum } from "@/db/schema";
-import { getUploadUrl, getDownloadUrl } from "@/lib/s3";
+import { getUploadUrl, getDownloadUrl, putGeneratedDocument } from "@/lib/s3";
 
 export async function listDocuments(tenantId: string, matterId: string) {
   return withTenantContext(tenantId, (tx) =>
@@ -61,6 +62,52 @@ export async function initiateDocumentUpload(params: {
       .returning();
 
     return { document: updated, uploadUrl: url };
+  });
+}
+
+/**
+ * Records a document the app generated itself (e.g. a skill's docx output),
+ * as opposed to initiateDocumentUpload's two-step flow for browser uploads.
+ * Content is already known and trusted at call time, so this skips the
+ * pending-scan state and writes the row and the S3 object together.
+ */
+export async function createGeneratedDocument(params: {
+  tenantId: string;
+  matterId: string;
+  fileName: string;
+  contentType: string;
+  body: Buffer;
+  uploadedBy: string;
+  type: (typeof documentTypeEnum.enumValues)[number];
+}) {
+  const documentId = crypto.randomUUID();
+  const { key, bucket } = await putGeneratedDocument({
+    tenantId: params.tenantId,
+    matterId: params.matterId,
+    documentId,
+    fileName: params.fileName,
+    contentType: params.contentType,
+    body: params.body,
+  });
+
+  return withTenantContext(params.tenantId, async (tx) => {
+    const [row] = await tx
+      .insert(documents)
+      .values({
+        id: documentId,
+        tenantId: params.tenantId,
+        matterId: params.matterId,
+        type: params.type,
+        fileName: params.fileName,
+        mimeType: params.contentType,
+        sizeBytes: params.body.length,
+        s3Key: key,
+        s3Bucket: bucket,
+        uploadedBy: params.uploadedBy,
+        malwareScanStatus: "clean",
+      })
+      .returning();
+    return row;
   });
 }
 

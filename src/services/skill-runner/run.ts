@@ -6,14 +6,16 @@ import { withTenantContext } from "@/db/client";
 import { skillDefinitions, skillRuns, matters, documents, practiceProfileVersions } from "@/db/schema";
 import { SKILL_SCHEMAS, type SupportedSkillName } from "./schemas";
 import { buildSystemPrompt, buildUserContext } from "./prompt";
+import { getSkillTools, cleanupGeneratedDocuments, type ToolExecutionContext } from "./tools";
 
 const anthropic = new Anthropic();
 
-// Bounded agentic loop: the model may reason in plain text for a turn or two
-// before calling submit_report, or need a retry if its input fails schema
-// validation. This is not an open-ended agent — there are no other tools —
-// so a small cap is enough and prevents a runaway loop from a confused model.
-const MAX_ITERATIONS = 4;
+// Bounded agentic loop. Report-only skills (claim-evaluation, packet-review)
+// typically finish in 1-2 turns; skills with extra tools (i130-expedite-build:
+// live verification fetches, docx generation, visual self-QA) need more
+// round-trips before submit_report — this is still a bounded loop, not an
+// open-ended agent, so a generous but finite cap is enough.
+const MAX_ITERATIONS = 12;
 
 export async function runSkill(params: {
   tenantId: string;
@@ -71,7 +73,10 @@ export async function runSkill(params: {
       .returning();
 
     try {
-      const { output } = await executeSkillLoop({
+      const { output, verificationLog } = await executeSkillLoop({
+        tenantId,
+        matterId,
+        requestedBy,
         skillName,
         skillMarkdown: skillDef.skillMarkdown,
         practiceProfileMarkdown: activeProfile?.renderedMarkdown ?? null,
@@ -84,6 +89,7 @@ export async function runSkill(params: {
         .set({
           status: "completed",
           structuredOutput: output,
+          verificationLog,
           escalationFlags: extractEscalationFlags(skillName, output),
           completedAt: new Date(),
         })
@@ -114,10 +120,17 @@ function extractEscalationFlags(skillName: SupportedSkillName, output: unknown):
   if (skillName === "packet-review") {
     return (output as { escalationFlags?: string[] })?.escalationFlags ?? [];
   }
+  if (skillName === "i130-expedite-build") {
+    const qa = (output as { qaReport?: { blocking?: string[] } })?.qaReport;
+    return qa?.blocking ?? [];
+  }
   return [];
 }
 
 async function executeSkillLoop(params: {
+  tenantId: string;
+  matterId: string;
+  requestedBy: string;
   skillName: SupportedSkillName;
   skillMarkdown: string;
   practiceProfileMarkdown: string | null;
@@ -134,54 +147,110 @@ async function executeSkillLoop(params: {
     input_schema: rawSchema as Anthropic.Tool.InputSchema,
   };
 
+  const skillTools = getSkillTools(params.skillName);
+  const tools: Anthropic.Tool[] = [submitReportTool, ...Object.values(skillTools).map((t) => t.definition)];
+
+  const ctx: ToolExecutionContext = {
+    tenantId: params.tenantId,
+    matterId: params.matterId,
+    requestedBy: params.requestedBy,
+    verificationLog: [],
+    generatedDocuments: new Map(),
+  };
+
   const system = buildSystemPrompt(params.skillMarkdown, params.practiceProfileMarkdown);
   const messages: Anthropic.MessageParam[] = [
     { role: "user", content: buildUserContext(params.matter, params.matterDocuments) },
   ];
 
-  for (let iteration = 0; iteration < MAX_ITERATIONS; iteration++) {
-    const response = await anthropic.messages.create({
-      model: "claude-opus-5",
-      max_tokens: 8000,
-      system,
-      tools: [submitReportTool],
-      messages,
-      output_config: { effort: "high" },
-    });
+  try {
+    for (let iteration = 0; iteration < MAX_ITERATIONS; iteration++) {
+      const response = await anthropic.messages.create({
+        model: "claude-opus-5",
+        max_tokens: 8000,
+        system,
+        tools,
+        messages,
+        output_config: { effort: "high" },
+      });
 
-    if (response.stop_reason === "refusal") {
-      throw new Error(
-        `Model declined to run ${params.skillName} (category: ${response.stop_details?.category ?? "unknown"})`
-      );
-    }
+      if (response.stop_reason === "refusal") {
+        throw new Error(
+          `Model declined to run ${params.skillName} (category: ${response.stop_details?.category ?? "unknown"})`
+        );
+      }
 
-    const toolUse = response.content.find(
-      (b): b is Anthropic.ToolUseBlock => b.type === "tool_use" && b.name === "submit_report"
-    );
+      const toolUses = response.content.filter((b): b is Anthropic.ToolUseBlock => b.type === "tool_use");
 
-    if (toolUse) {
-      const parsed = schema.safeParse(toolUse.input);
-      if (parsed.success) {
-        return { output: parsed.data };
+      if (toolUses.length === 0) {
+        messages.push({ role: "assistant", content: response.content });
+        messages.push({
+          role: "user",
+          content: "Continue, and call submit_report with your final structured findings when ready.",
+        });
+        continue;
       }
 
       messages.push({ role: "assistant", content: response.content });
-      const toolResult: Anthropic.ToolResultBlockParam = {
-        type: "tool_result",
-        tool_use_id: toolUse.id,
-        content: `Your submission did not match the required schema: ${parsed.error.message}. Call submit_report again with corrected input.`,
-        is_error: true,
-      };
-      messages.push({ role: "user", content: [toolResult] });
-      continue;
+
+      let submittedOutput: unknown = null;
+      const toolResults: Anthropic.ToolResultBlockParam[] = [];
+
+      for (const toolUse of toolUses) {
+        if (toolUse.name === "submit_report") {
+          const parsed = schema.safeParse(toolUse.input);
+          if (parsed.success) {
+            submittedOutput = parsed.data;
+            toolResults.push({ type: "tool_result", tool_use_id: toolUse.id, content: "Report accepted." });
+          } else {
+            toolResults.push({
+              type: "tool_result",
+              tool_use_id: toolUse.id,
+              content: `Your submission did not match the required schema: ${parsed.error.message}. Call submit_report again with corrected input.`,
+              is_error: true,
+            });
+          }
+          continue;
+        }
+
+        const tool = skillTools[toolUse.name];
+        if (!tool) {
+          toolResults.push({
+            type: "tool_result",
+            tool_use_id: toolUse.id,
+            content: `Unknown tool: ${toolUse.name}`,
+            is_error: true,
+          });
+          continue;
+        }
+
+        try {
+          const result = await tool.execute(toolUse.input, ctx);
+          toolResults.push({
+            type: "tool_result",
+            tool_use_id: toolUse.id,
+            content: result.content,
+            is_error: result.isError,
+          });
+        } catch (err) {
+          toolResults.push({
+            type: "tool_result",
+            tool_use_id: toolUse.id,
+            content: `Tool execution error: ${err instanceof Error ? err.message : String(err)}`,
+            is_error: true,
+          });
+        }
+      }
+
+      if (submittedOutput !== null) {
+        return { output: submittedOutput, verificationLog: ctx.verificationLog };
+      }
+
+      messages.push({ role: "user", content: toolResults });
     }
 
-    messages.push({ role: "assistant", content: response.content });
-    messages.push({
-      role: "user",
-      content: "Continue your analysis, and call submit_report with your final structured findings when ready.",
-    });
+    throw new Error(`${params.skillName} did not produce a valid report within ${MAX_ITERATIONS} turns`);
+  } finally {
+    await cleanupGeneratedDocuments(ctx);
   }
-
-  throw new Error(`${params.skillName} did not produce a valid report within ${MAX_ITERATIONS} turns`);
 }

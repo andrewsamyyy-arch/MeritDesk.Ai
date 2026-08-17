@@ -50,3 +50,30 @@ export async function getDownloadUrl(params: { bucket: string; key: string }): P
   const command = new GetObjectCommand({ Bucket: params.bucket, Key: params.key });
   return getSignedUrl(s3Client(), command, { expiresIn: 300 });
 }
+
+/**
+ * Direct server-side upload for content the app itself produced (a skill's
+ * generated docx), as opposed to getUploadUrl's presigned browser flow for
+ * user-supplied files.
+ */
+export async function putGeneratedDocument(params: {
+  tenantId: string;
+  matterId: string;
+  documentId: string;
+  fileName: string;
+  contentType: string;
+  body: Buffer;
+}): Promise<{ key: string; bucket: string }> {
+  const bucket = documentsBucket();
+  const key = `tenants/${params.tenantId}/matters/${params.matterId}/documents/${params.documentId}/${params.fileName}`;
+  await s3Client().send(
+    new PutObjectCommand({
+      Bucket: bucket,
+      Key: key,
+      Body: params.body,
+      ContentType: params.contentType,
+      ServerSideEncryption: "aws:kms",
+    })
+  );
+  return { key, bucket };
+}
