@@ -65,7 +65,7 @@ Copy `.env.example` to `.env.local` and fill in all of the above.
 ```bash
 npm install
 npm run db:migrate       # creates tables + row-level security policies
-npm run db:seed-skills   # loads claim-evaluation and packet-review into SkillDefinition
+npm run db:seed-skills   # loads claim-evaluation, packet-review, and i130-expedite-build
 npm run dev
 ```
 
@@ -81,29 +81,57 @@ Then:
    reads this profile first, so nothing meaningful will work until it's
    filled in.
 4. Create a matter, add a client as a party, and run **claim-evaluation** or
-   **packet-review** from the matter page.
+   **packet-review** from the matter page. For **I-130 expedite build**, also
+   fill in the optional case note (I-797C receipt details, the urgency, in
+   your own words) — the rest comes from uploaded documents.
+
+### Running I-130 expedite build locally
+
+This skill shells out to `python3`, `soffice` (LibreOffice headless), and
+`pdftoppm` (poppler-utils) — see `src/services/docx-generator/generate.ts`.
+**None of these are installed by default on Windows dev machines and this
+wasn't set up as part of the build.** Without them, triggering
+`i130-expedite-build` will fail with a clear "binary not found" error at the
+`generate_docx` step (everything before that — the live USCIS verification
+fetches — still works, since those only need network access). To actually
+test the docx pipeline locally, either:
+
+- Install Python 3 + `pip install -r requirements.txt` + LibreOffice +
+  poppler-utils directly, or
+- Run it inside a Linux container/WSL that has all three, or
+- Wait until this deploys to the Fly.io worker (see below), which bundles
+  them by design.
 
 ## 3. What's deliberately not built yet
 
 Per the architecture plan, this is a first slice, not the full product:
 
-- Only 2 of the firm's 27 skills are wired up (`claim-evaluation`,
-  `packet-review`). The rest are in `skills-content/` as reference but not
-  yet in the Skill Runner.
-- No document-generation pipeline (docx/PDF via LibreOffice) and no live
-  web-verification tool yet — that's the next phase, modeled on
-  `skills-content/i130-expedite-build/`.
+- Only 3 of the firm's 27 skills are wired up (`claim-evaluation`,
+  `packet-review`, `i130-expedite-build`). The rest are in `skills-content/`
+  as reference but not yet in the Skill Runner.
+- The docx-generation pipeline and the live-verification tool
+  (`fetch_uscis_page`) exist and are wired into `i130-expedite-build`, but
+  they run inline in the same request/action rather than on a background
+  queue — fine for one letter at a time, but there's no pg-boss worker yet
+  for real concurrency or retry. See "Running I-130 expedite build locally"
+  above for the local binary dependency this introduces.
 - No self-serve signup/billing — tenants are onboarded by hand (create their
   Clerk organization, they sign up, done).
 - No automated form/law-change monitoring job yet — re-run `customize` /
   `cold-start-interview`-equivalent practice-profile edits by hand for now.
+  (`i130-expedite-build` does its own per-run live verification against
+  uscis.gov, which is a different, narrower thing — see the plan's "Staying
+  Current" section.)
 - Malware scanning on document upload is a placeholder (`malwareScanStatus`
   stays `pending`) — there's no ClamAV step wired in yet, so don't treat an
-  uploaded file as scanned.
+  uploaded file as scanned. Server-generated documents (e.g. the expedite
+  letter) are marked `clean` directly since the app produced them itself.
 
 ## 4. Deployment (Fly.io)
 
 Not yet set up. When you're ready to deploy: create a Fly app for the
-Next.js server, and (when the docx-generation phase lands) a second Fly app
-with Node + Python3 + LibreOffice + poppler-utils for the worker. Set the
-same env vars from `.env.local` as Fly secrets (`fly secrets set KEY=value`).
+Next.js server, and a second Fly app with Node + Python3 + LibreOffice +
+poppler-utils (`pip install -r requirements.txt` on top of that image) for
+the worker — that's where `i130-expedite-build`'s docx generation should
+actually run in production, not inline in a web request. Set the same env
+vars from `.env.local` as Fly secrets (`fly secrets set KEY=value`).

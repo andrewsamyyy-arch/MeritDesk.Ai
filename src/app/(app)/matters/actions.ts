@@ -4,7 +4,7 @@ import { revalidatePath } from "next/cache";
 import { getCurrentTenant } from "@/lib/tenant";
 import { createMatter, addMatterParty, type NewMatterInput } from "@/lib/matters/service";
 import { matterPartyRoleEnum } from "@/db/schema";
-import { initiateDocumentUpload } from "@/lib/documents/service";
+import { initiateDocumentUpload, getDocumentDownloadUrl } from "@/lib/documents/service";
 import { documentTypeEnum } from "@/db/schema";
 
 export async function createMatterAction(input: NewMatterInput) {
@@ -44,4 +44,9 @@ export async function initiateDocumentUploadAction(params: {
   });
   revalidatePath(`/matters/${params.matterId}`);
   return result;
+}
+
+export async function getDocumentDownloadUrlAction(documentId: string) {
+  const { tenant } = await getCurrentTenant();
+  return getDocumentDownloadUrl(tenant.id, documentId);
 }

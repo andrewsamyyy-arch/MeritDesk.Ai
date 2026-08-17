@@ -8,9 +8,18 @@ import type { matters, documents } from "@/db/schema";
  * profile directly in context rather than requiring a separate file-read
  * tool call.
  */
-export function buildSystemPrompt(skillMarkdown: string, practiceProfileMarkdown: string | null): string {
+export function buildSystemPrompt(
+  skillMarkdown: string,
+  practiceProfileMarkdown: string | null,
+  referenceFiles: { path: string; content: string }[] = []
+): string {
+  const referenceSection = referenceFiles.length
+    ? "\n\n---\n\n" + referenceFiles.map((f) => `# ${f.path}\n\n${f.content}`).join("\n\n---\n\n")
+    : "";
+
   return [
     skillMarkdown,
+    referenceSection,
     "\n\n---\n\n",
     "# PRACTICE_PROFILE.md\n\n",
     practiceProfileMarkdown ??
@@ -26,8 +35,13 @@ type Document = typeof documents.$inferSelect;
  * a retrieval step — case files at this scale (well under a few hundred KB)
  * don't need a RAG pipeline.
  */
-export function buildUserContext(matter: Matter, matterDocuments: Document[]): string {
+export function buildUserContext(matter: Matter, matterDocuments: Document[], attorneyNote?: string | null): string {
   const lines: string[] = [];
+
+  if (attorneyNote?.trim()) {
+    lines.push("## Attorney's note", attorneyNote.trim(), "");
+  }
+
   lines.push(`## Matter`);
   lines.push(`- Case type: ${matter.caseType}`);
   lines.push(`- Status: ${matter.status}`);

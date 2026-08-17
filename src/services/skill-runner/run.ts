@@ -1,4 +1,6 @@
 import "server-only";
+import fs from "node:fs/promises";
+import path from "node:path";
 import Anthropic from "@anthropic-ai/sdk";
 import { z } from "zod";
 import { and, desc, eq } from "drizzle-orm";
@@ -17,13 +19,30 @@ const anthropic = new Anthropic();
 // open-ended agent, so a generous but finite cap is enough.
 const MAX_ITERATIONS = 12;
 
+async function loadBundledReferences(skillName: string): Promise<{ path: string; content: string }[]> {
+  const refsDir = path.join(process.cwd(), "skills-content", skillName, "references");
+  try {
+    const files = await fs.readdir(refsDir);
+    const mdFiles = files.filter((f) => f.endsWith(".md"));
+    return await Promise.all(
+      mdFiles.map(async (f) => ({
+        path: `references/${f}`,
+        content: await fs.readFile(path.join(refsDir, f), "utf-8"),
+      }))
+    );
+  } catch {
+    return []; // this skill has no bundled references directory
+  }
+}
+
 export async function runSkill(params: {
   tenantId: string;
   matterId: string;
   skillName: SupportedSkillName;
   requestedBy: string;
+  attorneyNote?: string;
 }) {
-  const { tenantId, matterId, skillName, requestedBy } = params;
+  const { tenantId, matterId, skillName, requestedBy, attorneyNote } = params;
 
   const runId = await withTenantContext(tenantId, async (tx) => {
     const [skillDef] = await tx
@@ -82,6 +101,7 @@ export async function runSkill(params: {
         practiceProfileMarkdown: activeProfile?.renderedMarkdown ?? null,
         matter,
         matterDocuments,
+        attorneyNote,
       });
 
       await tx
@@ -136,10 +156,13 @@ async function executeSkillLoop(params: {
   practiceProfileMarkdown: string | null;
   matter: typeof matters.$inferSelect;
   matterDocuments: (typeof documents.$inferSelect)[];
+  attorneyNote?: string;
 }) {
   const schema = SKILL_SCHEMAS[params.skillName];
   const rawSchema = z.toJSONSchema(schema) as Record<string, unknown>;
   delete rawSchema.$schema;
+
+  const referenceFiles = await loadBundledReferences(params.skillName);
 
   const submitReportTool: Anthropic.Tool = {
     name: "submit_report",
@@ -158,9 +181,9 @@ async function executeSkillLoop(params: {
     generatedDocuments: new Map(),
   };
 
-  const system = buildSystemPrompt(params.skillMarkdown, params.practiceProfileMarkdown);
+  const system = buildSystemPrompt(params.skillMarkdown, params.practiceProfileMarkdown, referenceFiles);
   const messages: Anthropic.MessageParam[] = [
-    { role: "user", content: buildUserContext(params.matter, params.matterDocuments) },
+    { role: "user", content: buildUserContext(params.matter, params.matterDocuments, params.attorneyNote) },
   ];
 
   try {
