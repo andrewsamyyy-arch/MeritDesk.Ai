@@ -7,10 +7,12 @@
     "build": "next build",
     "start": "next start",
     "lint": "eslint",
+    "typecheck": "next typegen && tsc --noEmit",
     "db:generate": "drizzle-kit generate",
     "db:migrate": "tsx src/db/migrate.ts",
     "db:seed-skills": "tsx src/db/seed-skills.ts",
-    "worker": "tsx watch src/worker.ts"
+    "release": "npm run db:migrate && npm run db:seed-skills",
+    "worker": "tsx watch --conditions=react-server src/worker.ts"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^0.117.1",

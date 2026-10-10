@@ -26,6 +26,11 @@ export function documentsBucket(): string {
  * upload can't be reused to write into another tenant's or matter's path
  * (the app-layer check on read, via getDownloadUrl, is what actually
  * enforces isolation — this key shape just avoids accidental collisions).
+ *
+ * The URL can be used again until it expires, so the key's current bytes
+ * are never trusted after the malware scan: the scan records the S3 object
+ * version it read (documents.s3_version_id, which needs bucket versioning)
+ * and every later read passes that version.
  */
 export async function getUploadUrl(params: {
   tenantId: string;
@@ -46,15 +51,94 @@ export async function getUploadUrl(params: {
   return { url, key, bucket };
 }
 
-export async function getDownloadUrl(params: { bucket: string; key: string }): Promise<string> {
-  const command = new GetObjectCommand({ Bucket: params.bucket, Key: params.key });
-  return getSignedUrl(s3Client(), command, { expiresIn: 300 });
+/** Thrown by getObjectBytes for an object over the caller's size cap. */
+export class S3ObjectTooLargeError extends Error {
+  constructor(
+    readonly sizeBytes: number,
+    readonly maxBytes: number
+  ) {
+    super(`Stored file is ${sizeBytes} bytes, over the ${maxBytes}-byte limit for this operation`);
+    this.name = "S3ObjectTooLargeError";
+  }
+}
+
+/**
+ * An S3 version id that identifies one immutable object version, or null.
+ * S3 omits it when the bucket has never had versioning, and reports "null"
+ * while versioning is suspended; in both cases a later PUT to the key
+ * replaces the bytes, so there is no version to pin.
+ */
+export function pinnableVersionId(versionId: string | null | undefined): string | null {
+  return versionId && versionId !== "null" ? versionId : null;
+}
+
+/**
+ * Server-side read of a stored object's bytes, for the worker (the skill
+ * runner attaching a matter document to the model, the document-ingest job
+ * scanning and extracting it). With versionId it reads exactly that object
+ * version (the one the malware scan read), whatever has been written to the
+ * key since; without one, the key's current object. Also returns the
+ * version id S3 reports for what it read (null when there is nothing to
+ * pin, see pinnableVersionId). Checks the object's size before reading the
+ * body and refuses anything over maxBytes, so an oversized upload can't
+ * exhaust the worker's memory. A missing object surfaces as the SDK's
+ * NoSuchKey error (err.name === "NoSuchKey").
+ */
+export async function getObjectVersionBytes(params: {
+  bucket: string;
+  key: string;
+  versionId?: string | null;
+  maxBytes: number;
+}): Promise<{ bytes: Buffer; versionId: string | null }> {
+  const res = await s3Client().send(
+    new GetObjectCommand({ Bucket: params.bucket, Key: params.key, VersionId: params.versionId ?? undefined })
+  );
+  const sizeBytes = res.ContentLength ?? 0;
+  if (sizeBytes > params.maxBytes) {
+    // Drop the connection instead of reading a body we are going to discard.
+    (res.Body as { destroy?: () => void } | undefined)?.destroy?.();
+    throw new S3ObjectTooLargeError(sizeBytes, params.maxBytes);
+  }
+  if (!res.Body) throw new Error(`S3 returned no body for ${params.key}`);
+  const bytes = await res.Body.transformToByteArray();
+  return {
+    bytes: Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength),
+    versionId: pinnableVersionId(res.VersionId),
+  };
+}
+
+/** getObjectVersionBytes for callers that only need the bytes. */
+export async function getObjectBytes(params: {
+  bucket: string;
+  key: string;
+  versionId?: string | null;
+  maxBytes: number;
+}): Promise<Buffer> {
+  return (await getObjectVersionBytes(params)).bytes;
+}
+
+/** Lifetime of a presigned download URL (recorded on each document.download audit entry). */
+export const DOWNLOAD_URL_EXPIRES_SECONDS = 300;
+
+/**
+ * A presigned GET URL. With versionId the URL serves exactly that object
+ * version (the one the malware scan read), never whatever was written to the
+ * key after it; reading a version needs s3:GetObjectVersion on the bucket.
+ */
+export async function getDownloadUrl(params: { bucket: string; key: string; versionId?: string | null }): Promise<string> {
+  const command = new GetObjectCommand({
+    Bucket: params.bucket,
+    Key: params.key,
+    VersionId: params.versionId ?? undefined,
+  });
+  return getSignedUrl(s3Client(), command, { expiresIn: DOWNLOAD_URL_EXPIRES_SECONDS });
 }
 
 /**
  * Direct server-side upload for content the app itself produced (a skill's
  * generated docx), as opposed to getUploadUrl's presigned browser flow for
- * user-supplied files.
+ * user-supplied files. Returns the new object's version id (null without
+ * bucket versioning) so reads can be pinned to it like scanned uploads.
  */
 export async function putGeneratedDocument(params: {
   tenantId: string;
@@ -63,10 +147,10 @@ export async function putGeneratedDocument(params: {
   fileName: string;
   contentType: string;
   body: Buffer;
-}): Promise<{ key: string; bucket: string }> {
+}): Promise<{ key: string; bucket: string; versionId: string | null }> {
   const bucket = documentsBucket();
   const key = `tenants/${params.tenantId}/matters/${params.matterId}/documents/${params.documentId}/${params.fileName}`;
-  await s3Client().send(
+  const res = await s3Client().send(
     new PutObjectCommand({
       Bucket: bucket,
       Key: key,
@@ -75,5 +159,5 @@ export async function putGeneratedDocument(params: {
       ServerSideEncryption: "aws:kms",
     })
   );
-  return { key, bucket };
+  return { key, bucket, versionId: pinnableVersionId(res.VersionId) };
 }

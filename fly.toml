@@ -1,5 +1,10 @@
 # Web app (Next.js). See fly.worker.toml for the background-job worker.
 #
+# No release_command here: this image is a Next.js standalone build without
+# tsx or the migration files. Migrations and the skill seed run as the
+# worker app's release_command (fly.worker.toml), so deploy the worker
+# first, then this app.
+#
 # `app` below is a placeholder — Fly app names are globally unique, so run
 # `fly apps create <your-unique-name>` first and replace this with whatever
 # name you got, before `fly deploy -c fly.toml ...`.

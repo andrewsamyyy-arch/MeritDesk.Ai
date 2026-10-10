@@ -1,19 +1,23 @@
 import "server-only";
-import { execFile } from "node:child_process";
-import { promisify } from "node:util";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import crypto from "node:crypto";
 import { pathToFileURL } from "node:url";
-
-const execFileAsync = promisify(execFile);
+import { execUntrusted, readToolOutput } from "@/services/sandbox/untrusted-exec";
 
 /**
  * Runs on the worker image (Node + Python3 + LibreOffice + poppler-utils —
  * see README.md "Deployment (Fly.io)"), not on this Windows dev machine or
  * the Next.js app image. If python3/soffice/pdftoppm aren't on PATH, these
  * functions fail with a clear ENOENT-derived message rather than hanging.
+ *
+ * Every tool here reads bytes that came from outside the app (a Word file a
+ * user uploaded, or a spec the model wrote from case documents), so each
+ * one runs through execUntrusted: no secrets in its environment, and on the
+ * worker image as an unprivileged user with no network access (see
+ * src/services/sandbox/untrusted-exec.ts). Their output files are read back
+ * with readToolOutput.
  */
 
 export type DocxGenerationResult = {
@@ -22,6 +26,21 @@ export type DocxGenerationResult = {
   pdfPath: string;
   pageImagePaths: string[];
 };
+
+/**
+ * The generic, firm-neutral builder behind the generate_document tool (see
+ * templates/make_document.py and src/services/skill-runner/document-spec.ts).
+ * Resolved from the working directory, like skills-content/: the worker runs
+ * from the repo root (/app in Dockerfile.worker, which copies src/).
+ */
+export const GENERIC_DOCUMENT_SCRIPT = path.join(
+  process.cwd(),
+  "src",
+  "services",
+  "docx-generator",
+  "templates",
+  "make_document.py"
+);
 
 /**
  * Runs a skill's bundled Python generator script (e.g.
@@ -42,33 +61,48 @@ export async function runPythonDocxGenerator(params: {
   await fs.writeFile(specPath, JSON.stringify(params.spec, null, 2), "utf-8");
 
   try {
-    await execFileAsync("python3", [params.scriptPath, specPath, docxPath], {
-      cwd: workDir,
-      timeout: 60_000,
-    });
+    await execUntrusted("python3", [params.scriptPath, specPath, docxPath], { workDir, timeoutMs: 60_000 });
   } catch (err) {
+    await cleanupWorkDir(workDir);
     throw new Error(`Python docx generator failed: ${describeExecError(err)}`);
   }
 
   return { workDir, docxPath };
 }
 
+// Written into each job's fresh LibreOffice profile before it loads a
+// document (user/registrymodifications.xcu). Defense in depth behind the
+// sandbox's missing network: never update or fetch linked content when a
+// document loads (Writer "Update links when loading": 0 is Never), block
+// linked resources from untrusted referers, and never run macros.
+const LIBREOFFICE_HARDENED_REGISTRY = `<?xml version="1.0" encoding="UTF-8"?>
+<oor:items xmlns:oor="http://openoffice.org/2001/registry" xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">
+<item oor:path="/org.openoffice.Office.Writer/Content/Update"><prop oor:name="Link" oor:op="fuse"><value>0</value></prop></item>
+<item oor:path="/org.openoffice.Office.Common/Security/Scripting"><prop oor:name="BlockUntrustedRefererLinks" oor:op="fuse"><value>true</value></prop></item>
+<item oor:path="/org.openoffice.Office.Common/Security/Scripting"><prop oor:name="DisableMacrosExecution" oor:op="fuse"><value>true</value></prop></item>
+<item oor:path="/org.openoffice.Office.Common/Security/Scripting"><prop oor:name="MacroSecurityLevel" oor:op="fuse"><value>3</value></prop></item>
+</oor:items>
+`;
+
 /**
  * Converts a docx to PDF via headless LibreOffice. Uses a per-job
  * UserInstallation profile directory — concurrent jobs sharing the default
  * profile collide on lock files and can silently corrupt or hang the
- * conversion (a well-known LibreOffice headless gotcha).
+ * conversion (a well-known LibreOffice headless gotcha) — seeded with the
+ * hardened settings above.
  */
 export async function convertDocxToPdf(workDir: string, docxPath: string): Promise<string> {
   const profileDir = path.join(workDir, "lo-profile");
-  await fs.mkdir(profileDir, { recursive: true });
+  await fs.mkdir(path.join(profileDir, "user"), { recursive: true });
+  await fs.writeFile(path.join(profileDir, "user", "registrymodifications.xcu"), LIBREOFFICE_HARDENED_REGISTRY, "utf-8");
   const profileUrl = pathToFileURL(profileDir).toString();
 
   try {
-    await execFileAsync(
+    await execUntrusted(
       "soffice",
       [
         "--headless",
+        "--norestore",
         `-env:UserInstallation=${profileUrl}`,
         "--convert-to",
         "pdf",
@@ -76,7 +110,8 @@ export async function convertDocxToPdf(workDir: string, docxPath: string): Promi
         workDir,
         docxPath,
       ],
-      { timeout: 60_000 }
+      // A long brief, on a cold LibreOffice profile, can take most of a minute.
+      { workDir, timeoutMs: 180_000 }
     );
   } catch (err) {
     throw new Error(`LibreOffice conversion failed: ${describeExecError(err)}`);
@@ -89,11 +124,19 @@ export async function convertDocxToPdf(workDir: string, docxPath: string): Promi
   return pdfPath;
 }
 
-/** Rasterizes each PDF page to a JPEG for the model's visual self-QA step. */
+/**
+ * Rasterizes each PDF page to a JPEG for the model's visual self-QA step.
+ * 100 dpi at JPEG quality 75: legible for layout checks, and small, since
+ * every page image shown to the model is resent with every later request
+ * of the run (the API takes at most 32 MB per request).
+ */
 export async function rasterizePdfPages(workDir: string, pdfPath: string): Promise<string[]> {
   const prefix = path.join(workDir, "page");
   try {
-    await execFileAsync("pdftoppm", ["-jpeg", "-r", "100", pdfPath, prefix], { timeout: 60_000 });
+    await execUntrusted("pdftoppm", ["-jpeg", "-jpegopt", "quality=75", "-r", "100", pdfPath, prefix], {
+      workDir,
+      timeoutMs: 120_000,
+    });
   } catch (err) {
     throw new Error(`pdftoppm rasterization failed: ${describeExecError(err)}`);
   }
@@ -103,6 +146,11 @@ export async function rasterizePdfPages(workDir: string, pdfPath: string): Promi
     .filter((f) => f.startsWith("page") && f.endsWith(".jpg"))
     .sort()
     .map((f) => path.join(workDir, f));
+}
+
+/** A page image or document a tool wrote, read safely (see readToolOutput). */
+export async function readGeneratedFile(filePath: string): Promise<Buffer> {
+  return readToolOutput(filePath);
 }
 
 export async function cleanupWorkDir(workDir: string): Promise<void> {
@@ -115,7 +163,12 @@ function describeExecError(err: unknown): string {
   }
   if (err instanceof Error) {
     const withOutput = err as Error & { stderr?: string; stdout?: string };
-    return withOutput.stderr?.trim() || withOutput.stdout?.trim() || err.message;
+    const output = withOutput.stderr?.trim() || withOutput.stdout?.trim() || err.message;
+    // Windows ships a "python3" that only opens the Microsoft Store.
+    if (/Python was not found/i.test(output)) {
+      return "python3 is not installed on this machine (only the Windows Store alias is); document generation runs on the worker image";
+    }
+    return output;
   }
   return String(err);
 }
@@ -127,9 +180,39 @@ export async function generateDocxWithPreview(params: {
   outputFileName: string;
 }): Promise<DocxGenerationResult> {
   const { workDir, docxPath } = await runPythonDocxGenerator(params);
-  const pdfPath = await convertDocxToPdf(workDir, docxPath);
-  const pageImagePaths = await rasterizePdfPages(workDir, pdfPath);
-  return { workDir, docxPath, pdfPath, pageImagePaths };
+  try {
+    const pdfPath = await convertDocxToPdf(workDir, docxPath);
+    const pageImagePaths = await rasterizePdfPages(workDir, pdfPath);
+    return { workDir, docxPath, pdfPath, pageImagePaths };
+  } catch (err) {
+    // Nothing was stored yet, so a failed preview leaves nothing behind.
+    await cleanupWorkDir(workDir);
+    throw err;
+  }
+}
+
+/**
+ * Renders an existing .docx (e.g. one stored on the matter by an earlier
+ * run) to page images, without generating anything: writes the bytes to a
+ * fresh temp directory, converts to PDF, rasterizes. The caller cleans up
+ * workDir with cleanupWorkDir.
+ */
+export async function renderDocxToImages(params: {
+  docxBytes: Buffer;
+  fileName: string;
+}): Promise<{ workDir: string; pageImagePaths: string[] }> {
+  const workDir = await fs.mkdtemp(path.join(os.tmpdir(), "docxrender-"));
+  try {
+    // The stored name is for display; the temp copy gets a fixed, safe one.
+    const docxPath = path.join(workDir, "document.docx");
+    await fs.writeFile(docxPath, params.docxBytes);
+    const pdfPath = await convertDocxToPdf(workDir, docxPath);
+    const pageImagePaths = await rasterizePdfPages(workDir, pdfPath);
+    return { workDir, pageImagePaths };
+  } catch (err) {
+    await cleanupWorkDir(workDir);
+    throw new Error(`Could not render ${params.fileName}: ${err instanceof Error ? err.message : String(err)}`);
+  }
 }
 
 export function uniqueTempName(base: string, ext: string): string {

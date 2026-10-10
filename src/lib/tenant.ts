@@ -2,9 +2,64 @@ import "server-only";
 import { auth } from "@clerk/nextjs/server";
 import { and, eq } from "drizzle-orm";
 import { withServiceContext } from "@/db/client";
-import { tenants, memberships } from "@/db/schema";
+import { tenants, memberships, type membershipRoleEnum } from "@/db/schema";
 
 export class NoActiveTenantError extends Error {}
+
+export type MembershipRole = (typeof membershipRoleEnum.enumValues)[number];
+
+/**
+ * Roles that may change a firm's data: create matters, clients and parties,
+ * upload and rescan documents, queue and retry skill runs (which spend API
+ * budget and write generated documents onto matters), and draft the
+ * practice profile. read_only, which the Clerk webhook also assigns to any
+ * unrecognized Clerk role (including the default org:member), may only
+ * read: open pages and download documents.
+ */
+export const EDITOR_ROLES: readonly MembershipRole[] = ["owner_admin", "attorney", "paralegal"];
+
+/**
+ * Roles that may confirm a practice profile version. The confirmed profile
+ * becomes part of the system prompt of every later skill run for the firm,
+ * so this is limited to the firm's lawyers and administrators.
+ */
+export const PROFILE_CONFIRM_ROLES: readonly MembershipRole[] = ["owner_admin", "attorney"];
+
+/** Thrown by requireRole; its message is safe to show to the user. */
+export class ForbiddenRoleError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "ForbiddenRoleError";
+  }
+}
+
+const ROLE_LABELS: Record<MembershipRole, string> = {
+  owner_admin: "owner/admin",
+  attorney: "attorney",
+  paralegal: "paralegal",
+  read_only: "read-only",
+};
+
+export function hasRole(membership: { role: MembershipRole }, allowed: readonly MembershipRole[]): boolean {
+  return allowed.includes(membership.role);
+}
+
+/**
+ * Refuses the action unless the membership's role is one of `allowed`.
+ * Every mutating Server Action calls this (after getCurrentTenant) before it
+ * touches data; `action` completes the sentence "Your role cannot ...".
+ */
+export function requireRole(
+  membership: { role: MembershipRole },
+  allowed: readonly MembershipRole[],
+  action: string
+): void {
+  if (!hasRole(membership, allowed)) {
+    throw new ForbiddenRoleError(
+      `Your role in this firm (${ROLE_LABELS[membership.role] ?? membership.role}) cannot ${action}. Ask a firm administrator to change your role in the organization settings.`
+    );
+  }
+}
 
 /**
  * Resolves the signed-in user's Clerk identity into our internal tenant +

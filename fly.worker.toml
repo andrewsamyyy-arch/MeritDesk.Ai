@@ -1,15 +1,37 @@
 # Background job worker — no public port, so no [http_service] block. This
-# consumes the "skill-run" pg-boss queue (see src/worker.ts) and is where
-# i130-expedite-build's docx generation actually runs (Python3/LibreOffice/
-# poppler-utils live in Dockerfile.worker, not the web app's image).
+# consumes the "skill-run" and "document-ingest" pg-boss queues (see
+# src/worker.ts) and is where i130-expedite-build's docx generation and the
+# upload malware scan + text extraction actually run (Python3/LibreOffice/
+# poppler-utils/ClamAV live in Dockerfile.worker, not the web app's image).
 #
 # `app` below is a placeholder — run `fly apps create <your-unique-name>`
 # first and replace this with whatever name you got.
 app = "REPLACE-WITH-YOUR-WORKER-APP-NAME"
 primary_region = "iad"
 
+# Graceful shutdown on deploys and restarts (src/worker.ts). Fly's default
+# stop signal is SIGINT and it kills the process 5 seconds later; the worker
+# handles both signals, but needs longer than 5 seconds to let an upload
+# scan finish and to record interrupted skill runs as failed (so they can be
+# retried at once). It waits up to 90 seconds (WORKER_SHUTDOWN_GRACE_SECONDS)
+# for jobs in progress, which must stay below kill_timeout. Fly's maximum
+# kill_timeout is 300 seconds, and it treats the value as best effort.
+# Both keys are top-level: they must stay above the first [table] header.
+kill_signal = "SIGTERM"
+kill_timeout = 120
+
 [build]
   dockerfile = "Dockerfile.worker"
+
+# Runs before this version's machines start, in a temporary machine with the
+# app's secrets: applies database migrations, then seeds any skill version
+# whose SKILL.md or references changed (package.json "release"). If it
+# fails, the deploy stops and the running version is left as it is. Deploy
+# this app before the web app (fly.toml) so the schema is migrated before
+# either app runs code that needs it; migrations only add columns and
+# tables, which a version still running ignores.
+[deploy]
+  release_command = "npm run release"
 
 # No [http_service]/[[services]] — this app never scales to zero on
 # idle-connection grounds because it has no service to idle. After the first
@@ -17,6 +39,9 @@ primary_region = "iad"
 # exactly one always-on machine (otherwise a fresh app can be created with
 # zero running machines, and queued skill runs would never get picked up).
 
+# 2 GB: clamscan loads the full ClamAV signature database (about 1 GB) on
+# every upload scan, and may overlap a skill run's LibreOffice conversion.
+# 1 GB leaves too little headroom for that.
 [[vm]]
   size = "shared-cpu-1x"
-  memory = "1gb"
+  memory = "2gb"

@@ -2,7 +2,7 @@
 
 import { useRef, useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
-import { initiateDocumentUploadAction } from "../actions";
+import { initiateDocumentUploadAction, requestDocumentIngestAction } from "../actions";
 
 const DOCUMENT_TYPES = [
   ["uploaded_evidence", "Uploaded evidence"],
@@ -23,7 +23,7 @@ export function DocumentUploader({ matterId }: { matterId: string }) {
     setError(null);
     startTransition(async () => {
       try {
-        const { uploadUrl } = await initiateDocumentUploadAction({
+        const { document, uploadUrl } = await initiateDocumentUploadAction({
           matterId,
           fileName: file.name,
           contentType: file.type || "application/octet-stream",
@@ -37,6 +37,15 @@ export function DocumentUploader({ matterId }: { matterId: string }) {
         });
         if (!res.ok) throw new Error(`Upload failed (${res.status})`);
         if (fileInputRef.current) fileInputRef.current.value = "";
+        // The bytes are in S3: queue the malware scan and text extraction.
+        try {
+          await requestDocumentIngestAction(document.id);
+        } catch (err) {
+          setError(
+            `Uploaded, but the malware scan could not be queued (${err instanceof Error ? err.message : "unknown error"}). ` +
+              "A Start scan button appears on the document after a few minutes."
+          );
+        }
         router.refresh();
       } catch (err) {
         setError(err instanceof Error ? err.message : "Upload failed");

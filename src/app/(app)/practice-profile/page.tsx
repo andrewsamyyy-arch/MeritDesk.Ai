@@ -1,10 +1,13 @@
 import Link from "next/link";
-import { getCurrentTenant } from "@/lib/tenant";
+import { EDITOR_ROLES, PROFILE_CONFIRM_ROLES, getCurrentTenant, hasRole } from "@/lib/tenant";
 import { getActiveProfileVersion, getDraftVersion, listProfileVersions } from "@/lib/practice-profile/service";
 import { confirmVersionAction } from "./actions";
 
 export default async function PracticeProfilePage() {
-  const { tenant } = await getCurrentTenant();
+  const { tenant, membership } = await getCurrentTenant();
+  // The actions check these too; this only hides controls the role cannot use.
+  const canEdit = hasRole(membership, EDITOR_ROLES);
+  const canConfirm = hasRole(membership, PROFILE_CONFIRM_ROLES);
   const [active, draft, versions] = await Promise.all([
     getActiveProfileVersion(tenant.id),
     getDraftVersion(tenant.id),
@@ -15,12 +18,14 @@ export default async function PracticeProfilePage() {
     <div className="mx-auto flex max-w-3xl flex-col gap-8">
       <div className="flex items-center justify-between">
         <h1 className="text-xl font-semibold">Practice Profile</h1>
-        <Link
-          href="/practice-profile/edit"
-          className="rounded-md bg-black px-4 py-2 text-sm font-medium text-white dark:bg-white dark:text-black"
-        >
-          {active ? "Edit profile" : "Run setup interview"}
-        </Link>
+        {canEdit && (
+          <Link
+            href="/practice-profile/edit"
+            className="rounded-md bg-black px-4 py-2 text-sm font-medium text-white dark:bg-white dark:text-black"
+          >
+            {active ? "Edit profile" : "Run setup interview"}
+          </Link>
+        )}
       </div>
 
       {!active && (
@@ -57,19 +62,23 @@ export default async function PracticeProfilePage() {
           ) : (
             <p className="text-sm">Initial profile — no previous version to diff against.</p>
           )}
-          <form
-            action={async () => {
-              "use server";
-              await confirmVersionAction(draft.id);
-            }}
-          >
-            <button
-              type="submit"
-              className="rounded-md bg-blue-600 px-4 py-2 text-sm font-medium text-white"
+          {canConfirm ? (
+            <form
+              action={async () => {
+                "use server";
+                await confirmVersionAction(draft.id);
+              }}
             >
-              Confirm and activate
-            </button>
-          </form>
+              <button
+                type="submit"
+                className="rounded-md bg-blue-600 px-4 py-2 text-sm font-medium text-white"
+              >
+                Confirm and activate
+              </button>
+            </form>
+          ) : (
+            <p className="text-sm">An owner/admin or an attorney confirms this version before it becomes active.</p>
+          )}
         </section>
       )}
 

@@ -1,0 +1,85 @@
+import "server-only";
+import type { db } from "@/db/client";
+import { auditLogs } from "@/db/schema";
+
+/**
+ * Every action the app writes to audit_logs. The values are stable
+ * identifiers that queries over the log rely on: never rename one that has
+ * shipped (earlier rows keep the old value), add a new one instead.
+ */
+export const AUDIT_ACTIONS = {
+  /** A user started an upload: the documents row now exists and a presigned PUT URL was issued for it. */
+  documentUploadInitiated: "document.upload_initiated",
+  /** A presigned GET URL for a document was issued to a user. */
+  documentDownloadUrlIssued: "document.download",
+  /**
+   * A download was refused because the file has not passed the malware scan:
+   * after.reason is malware_scan_infected, malware_scan_pending (not scanned
+   * yet) or malware_scan_error (could not be scanned).
+   */
+  documentDownloadBlocked: "document.download_blocked",
+  /** A user asked for a skill run (including a Retry of a failed one); the run row is queued. */
+  skillRunRequested: "skill_run.requested",
+  /** The worker recorded a run's validated report. */
+  skillRunCompleted: "skill_run.completed",
+  /** A run was marked failed: by the worker, the stuck-run sweep, a worker shutdown, or a failed enqueue. */
+  skillRunFailed: "skill_run.failed",
+  /** A pending practice profile version was confirmed and became the active one. The value predates this list. */
+  practiceProfileActivated: "practice_profile.confirm",
+} as const;
+
+export type AuditAction = (typeof AUDIT_ACTIONS)[keyof typeof AUDIT_ACTIONS];
+
+/**
+ * actor_user_id for actions the app takes itself, as opposed to a signed-in
+ * user's Clerk id (which always starts "user_", so these never collide).
+ * For a skill run the user it ran for is in the entry's `after.requestedBy`.
+ */
+export const SYSTEM_ACTORS = {
+  /** The worker recording a run's outcome (src/services/skill-runner/run.ts). */
+  skillRunWorker: "system:skill-run-worker",
+  /** enqueueSkillRun failing a run it could not put on the queue. */
+  skillRunQueue: "system:skill-run-queue",
+  /** The scheduled stuck-run sweep (src/services/skill-runner/stuck-runs.ts). */
+  stuckRunSweeper: "system:stuck-run-sweeper",
+  /** A worker shutting down (SIGTERM/SIGINT) with a run still in progress (src/worker.ts). */
+  workerShutdown: "system:worker-shutdown",
+} as const;
+
+export type AuditResourceType = "document" | "skill_run" | "practice_profile_version";
+
+export type AuditEvent = {
+  tenantId: string;
+  /** A Clerk user id, or one of SYSTEM_ACTORS. */
+  actorUserId: string;
+  action: AuditAction;
+  resourceType: AuditResourceType;
+  resourceId: string;
+  /**
+   * State before and after the action. audit_logs is append-only (a trigger
+   * refuses UPDATE and DELETE), so whatever goes in here stays for the life
+   * of the tenant: record ids, statuses, counts and reason codes, never
+   * client content (file names, case notes, extracted text, report text)
+   * or raw error text (errors can quote S3 keys, which carry file names).
+   */
+  before?: unknown;
+  after?: unknown;
+};
+
+/**
+ * Appends one audit_logs row. Always called with the transaction of the
+ * change it records (a withTenantContext transaction for event.tenantId),
+ * so the change and its audit row commit or roll back together; RLS on
+ * audit_logs refuses a row for any other tenant.
+ */
+export async function recordAuditEvent(tx: typeof db, event: AuditEvent): Promise<void> {
+  await tx.insert(auditLogs).values({
+    tenantId: event.tenantId,
+    actorUserId: event.actorUserId,
+    action: event.action,
+    resourceType: event.resourceType,
+    resourceId: event.resourceId,
+    before: event.before ?? null,
+    after: event.after ?? null,
+  });
+}

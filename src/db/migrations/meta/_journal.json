@@ -15,6 +15,20 @@
       "when": 1786766169899,
       "tag": "0001_rls",
       "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "7",
+      "when": 1791605000744,
+      "tag": "0002_document_ingestion",
+      "breakpoints": true
+    },
+    {
+      "idx": 3,
+      "version": "7",
+      "when": 1791630997981,
+      "tag": "0003_document_version_pin_and_skill_references",
+      "breakpoints": true
     }
   ]
 }

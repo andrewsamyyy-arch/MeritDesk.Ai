@@ -1,7 +1,8 @@
 import "server-only";
 import { and, desc, eq, sql } from "drizzle-orm";
 import { withTenantContext } from "@/db/client";
-import { practiceProfileVersions, auditLogs } from "@/db/schema";
+import { practiceProfileVersions } from "@/db/schema";
+import { AUDIT_ACTIONS, recordAuditEvent } from "@/lib/audit/service";
 import { practiceProfileSchema, emptyPracticeProfile, type PracticeProfile } from "./schema";
 import { renderPracticeProfileMarkdown } from "./render-markdown";
 import { diffPracticeProfiles } from "./diff";
@@ -120,7 +121,7 @@ export async function proposeDraft(tenantId: string, draftId: string, userId: st
         proposedBy: userId,
         renderedMarkdown: renderPracticeProfileMarkdown(draft.profileJson as PracticeProfile),
       })
-      .where(eq(practiceProfileVersions.id, draftId))
+      .where(and(eq(practiceProfileVersions.id, draftId), eq(practiceProfileVersions.tenantId, tenantId)))
       .returning();
     return row;
   });
@@ -129,7 +130,8 @@ export async function proposeDraft(tenantId: string, draftId: string, userId: st
 /**
  * Activates a pending_confirmation version: supersedes the current active
  * version (if any) and marks this one active + confirmed. Writes an
- * AuditLog entry so every practice-profile change is reviewable later.
+ * AuditLog entry (AUDIT_ACTIONS.practiceProfileActivated) in the same
+ * transaction so every practice-profile change is reviewable later.
  */
 export async function confirmVersion(tenantId: string, versionId: string, userId: string) {
   return withTenantContext(tenantId, async (tx) => {
@@ -153,19 +155,20 @@ export async function confirmVersion(tenantId: string, versionId: string, userId
       await tx
         .update(practiceProfileVersions)
         .set({ status: "superseded" })
-        .where(eq(practiceProfileVersions.id, previousActive.id));
+        .where(and(eq(practiceProfileVersions.id, previousActive.id), eq(practiceProfileVersions.tenantId, tenantId)));
     }
 
     const [activated] = await tx
       .update(practiceProfileVersions)
       .set({ status: "active", confirmedBy: userId, confirmedAt: new Date() })
-      .where(eq(practiceProfileVersions.id, versionId))
+      .where(and(eq(practiceProfileVersions.id, versionId), eq(practiceProfileVersions.tenantId, tenantId)))
       .returning();
 
-    await tx.insert(auditLogs).values({
+    // The full profile before and after: firm configuration, not client data.
+    await recordAuditEvent(tx, {
       tenantId,
       actorUserId: userId,
-      action: "practice_profile.confirm",
+      action: AUDIT_ACTIONS.practiceProfileActivated,
       resourceType: "practice_profile_version",
       resourceId: versionId,
       before: previousActive?.profileJson ?? null,

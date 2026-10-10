@@ -187,12 +187,35 @@ export const documents = pgTable("documents", {
   fileName: text("file_name").notNull(),
   s3Key: text("s3_key").notNull(),
   s3Bucket: text("s3_bucket").notNull(),
+  // The S3 object version every read of this document uses: for an upload,
+  // the version the malware scan read (set with the "clean" result), so bytes
+  // PUT to the key afterwards through a still-valid upload URL are never
+  // downloaded or given to a skill run; for a generated document, the
+  // version the app wrote. Null without bucket versioning, and for rows
+  // scanned before this column existed (those read the key's current object).
+  s3VersionId: text("s3_version_id"),
   mimeType: text("mime_type"),
   sizeBytes: integer("size_bytes"),
   version: integer("version").notNull().default(1),
+  // Written by the document-ingest job (src/services/ingest/ingest.ts): pdftotext
+  // for PDFs, python-docx for .docx, a plain decode for text files. Capped in size.
   extractedText: text("extracted_text"),
   sensitivityTag: text("sensitivity_tag"), // e.g. "medical", "criminal", "minor", null
   malwareScanStatus: text("malware_scan_status").notNull().default("pending"), // pending|clean|infected|error
+  // PDF page count from pdfinfo, set by the ingest job; the skill runner uses
+  // it to stay under the API's per-request page limit.
+  pageCount: integer("page_count"),
+  // Plain-language outcome detail from the ingest job: the virus signature
+  // when infected, or why scanning or text extraction did not happen. Null
+  // when everything succeeded.
+  ingestionNote: text("ingestion_note"),
+  // When the ingest job was last queued for this document. The matter page
+  // treats a pending document as stalled a few minutes after this (or after
+  // created_at, if it was never queued) and offers to queue it again.
+  ingestQueuedAt: timestamp("ingest_queued_at", { withTimezone: true }),
+  // When the ingest job last finished with this document (any outcome). Null
+  // while it has never run, which is how the UI tells "queued" from "done".
+  ingestedAt: timestamp("ingested_at", { withTimezone: true }),
   uploadedBy: text("uploaded_by").notNull(), // Clerk user id
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
 }, (t) => ({
@@ -210,6 +233,13 @@ export const skillDefinitions = pgTable("skill_definitions", {
   version: integer("version").notNull(),
   contentHash: text("content_hash").notNull(),
   skillMarkdown: text("skill_markdown").notNull(),
+  // The references/*.md files this version inlines into the system prompt
+  // ([{ path, content }], sorted by path), stored by the seed alongside
+  // skill_markdown so a run sends exactly the content content_hash covers,
+  // whatever the worker image has on disk. Null for versions seeded before
+  // this column existed; runs of those read the files from disk and check
+  // them against content_hash (src/services/skill-runner/run.ts).
+  referenceFiles: jsonb("reference_files"),
   outputJsonSchema: jsonb("output_json_schema").notNull(),
   requiredTools: jsonb("required_tools").notNull().default(sql`'[]'::jsonb`),
   rolloutStatus: skillRolloutStatusEnum("rollout_status").notNull().default("draft"),
@@ -251,7 +281,9 @@ export const auditLogs = pgTable("audit_logs", {
   id: uuid("id").primaryKey().defaultRandom(),
   tenantId: uuid("tenant_id").notNull().references(() => tenants.id, { onDelete: "cascade" }),
   actorUserId: text("actor_user_id"),
-  action: text("action").notNull(), // e.g. "document.download", "practice_profile.confirm"
+  // One of AUDIT_ACTIONS in src/lib/audit/service.ts (e.g. "document.download",
+  // "skill_run.requested"); written only through recordAuditEvent.
+  action: text("action").notNull(),
   resourceType: text("resource_type").notNull(),
   resourceId: text("resource_id"),
   before: jsonb("before"),
