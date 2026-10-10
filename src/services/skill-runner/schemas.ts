@@ -189,10 +189,198 @@ export const i130ExpediteBuildOutputSchema = z.object({
 });
 export type I130ExpediteBuildOutput = z.infer<typeof i130ExpediteBuildOutputSchema>;
 
+// Mirrors skills-content/aos-packet-review/SKILL.md "Report format".
+export const aosPacketReviewOutputSchema = z.object({
+  packetSnapshot: z.object({
+    petitioner: z.string(),
+    beneficiary: z.string(),
+    marriageDate: z.string(),
+    conditionalAtApproval: z.boolean(),
+    mannerOfEntry: z.string(),
+    filingType: z.enum(["concurrent", "standalone"]),
+    documentsReviewed: z.array(z.string()),
+    documentsNotProvided: z.array(z.string()),
+  }),
+  blockingIssues: z.array(z.string()),
+  formFindings: z.array(
+    z.object({
+      form: z.enum(["I-130", "I-130A", "I-485", "I-864", "I-864A"]),
+      issue: z.string(),
+      location: z.string(),
+      recommendedEdit: z.string(),
+    })
+  ),
+  adjustmentEligibilityAndBars: z.array(
+    z.object({
+      basis: z.string(),
+      status: z.enum(["clear", "needs_confirmation", "problem"]),
+      notes: z.string(),
+    })
+  ),
+  inadmissibilityScreen: z.array(
+    z.object({
+      ground: z.string(),
+      status: z.enum(["not_triggered", "triggered_waiver_contemplated", "escalate"]),
+      notes: z.string(),
+    })
+  ),
+  i864Sufficiency: z.object({
+    householdSize: z.number(),
+    incomeMeetsThreshold: z.boolean(),
+    evidenceComplete: z.boolean(),
+    jointSponsorOrHouseholdMemberStatus: z.string(),
+  }),
+  bonaFideMarriageAssessment: z.object({
+    coverageByCategory: z.array(
+      z.object({
+        category: z.string(),
+        rating: z.enum(["strong", "thin", "missing"]),
+        notes: z.string(),
+      })
+    ),
+    timelineRead: z.string(),
+    strengtheningSteps: z.array(z.string()),
+  }),
+  consistencyLog: z.array(
+    z.object({
+      discrepancy: z.string(),
+      whereItAppears: z.string(),
+    })
+  ),
+  authoritiesToReview: z.array(
+    z.object({
+      citation: z.string(),
+      why: z.string(),
+      verified: z.boolean(),
+    })
+  ),
+  escalationFlags: z.array(z.string()),
+  prioritizedEditChecklist: z.array(
+    z.object({
+      priority: z.enum(["blocking", "strongly_recommended", "optional"]),
+      item: z.string(),
+    })
+  ),
+});
+export type AosPacketReviewOutput = z.infer<typeof aosPacketReviewOutputSchema>;
+
+// Mirrors skills-content/vawa-packet-review/SKILL.md "SECTION 4. OUTPUT FORMAT"
+// and the Section 3 workflow it summarizes.
+export const vawaPacketReviewOutputSchema = z.object({
+  verdictAndDefectCounts: z.object({
+    verdict: z.enum(["FILE", "FILE_AFTER_FIXES", "DO_NOT_FILE"]),
+    blockerCount: z.number(),
+    materialCount: z.number(),
+    polishCount: z.number(),
+  }),
+  safetyConflictAndConfidentialityFlags: z.array(
+    z.object({
+      type: z.enum(["SAFETY", "CONFLICT", "1367"]),
+      detail: z.string(),
+    })
+  ),
+  inventoryAndPosture: z.object({
+    abuserStatus: z.enum(["USC", "LPR", "US_national"]),
+    marriageStatus: z.string(),
+    clientLocation: z.enum(["united_states", "abroad"]),
+    removalPosture: z.string().optional(),
+    derivatives: z.array(z.object({ name: z.string(), ageAtFiling: z.string() })),
+    i485AndI765Included: z.boolean(),
+    intendedFilingSequence: z.string(),
+    documentsReferencedButMissing: z.array(z.string()),
+  }),
+  elementByElementAudit: z.array(
+    z.object({
+      element: z.string(),
+      authority: z.string(),
+      rating: z.enum(["ESTABLISHED", "THIN", "NOT_ESTABLISHED"]),
+      whereSupported: z.string(),
+      whatIsMissingOrWeak: z.string(),
+      defects: z.array(
+        z.object({
+          severity: z.enum(["BLOCKER", "MATERIAL", "POLISH"]),
+          detail: z.string(),
+          fix: z.string(),
+        })
+      ),
+    })
+  ),
+  declarationStrengthScore: z.object({
+    dimensionScores: z.array(
+      z.object({
+        dimension: z.string(),
+        score: z.number().min(1).max(5),
+        justification: z.string(),
+      })
+    ),
+    overallVerdict: z.enum(["FILE_AS_IS", "REVISE_BEFORE_FILING", "REWRITE"]),
+    redFlags: z.array(z.string()),
+  }),
+  crossDocumentReconciliation: z.array(
+    z.object({
+      fact: z.string(),
+      i360: z.string(),
+      i485: z.string(),
+      i765: z.string(),
+      declaration: z.string(),
+      exhibits: z.string(),
+      match: z.boolean(),
+    })
+  ),
+  evidenceSufficiencyAudit: z.object({
+    exhibitToElementMap: z.array(z.object({ exhibit: z.string(), supportsElements: z.array(z.string()) })),
+    elementsSupportedByDeclarationOnly: z.array(z.string()),
+    unsupportedExhibits: z.array(z.string()),
+    contradictoryExhibits: z.array(z.string()),
+    translationIssues: z.array(z.string()),
+    legibilityIssues: z.array(z.string()),
+    thirdPartyDeclarationIssues: z.array(z.string()),
+    psychEvalIssues: z.string().optional(),
+  }),
+  formMechanicsAudit: z.array(
+    z.object({
+      form: z.enum(["I-360", "I-485", "I-765"]),
+      issue: z.string(),
+      severity: z.enum(["BLOCKER", "MATERIAL", "POLISH"]),
+    })
+  ),
+  inadmissibilityAndGmcAudit: z.array(
+    z.object({
+      ground: z.string(),
+      status: z.string(),
+    })
+  ),
+  anticipatedRfeAndInterviewExposure: z.array(
+    z.object({
+      question: z.string(),
+      whatAnswersIt: z.string(),
+      whatDoesNot: z.string(),
+    })
+  ),
+  prioritizedEditChecklist: z.array(
+    z.object({
+      priority: z.enum(["BLOCKER", "MATERIAL", "POLISH"]),
+      fix: z.string(),
+      location: z.string(),
+      responsibleParty: z.string(),
+    })
+  ),
+  authoritiesRelied: z.array(
+    z.object({
+      citation: z.string(),
+      verified: z.boolean(),
+    })
+  ),
+  escalationFlags: z.array(z.string()),
+});
+export type VawaPacketReviewOutput = z.infer<typeof vawaPacketReviewOutputSchema>;
+
 export const SKILL_SCHEMAS = {
   "claim-evaluation": claimEvaluationOutputSchema,
   "packet-review": packetReviewOutputSchema,
   "i130-expedite-build": i130ExpediteBuildOutputSchema,
+  "aos-packet-review": aosPacketReviewOutputSchema,
+  "vawa-packet-review": vawaPacketReviewOutputSchema,
 } as const;
 
 export type SupportedSkillName = keyof typeof SKILL_SCHEMAS;

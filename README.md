@@ -65,9 +65,20 @@ Copy `.env.example` to `.env.local` and fill in all of the above.
 ```bash
 npm install
 npm run db:migrate       # creates tables + row-level security policies
-npm run db:seed-skills   # loads claim-evaluation, packet-review, and i130-expedite-build
+npm run db:seed-skills   # loads claim-evaluation, packet-review, i130-expedite-build,
+                         # aos-packet-review, and vawa-packet-review
 npm run dev
 ```
+
+In a **second terminal**, start the skill-run worker:
+
+```bash
+npm run worker
+```
+
+Skill runs execute in this worker process, not in the Next.js request — `npm
+run dev` alone will only ever leave runs sitting in `queued`. See "Skill runs
+now go through a background queue" below.
 
 Then:
 
@@ -80,10 +91,23 @@ Then:
 3. Go to **Practice Profile** and run through the setup — every skill run
    reads this profile first, so nothing meaningful will work until it's
    filled in.
-4. Create a matter, add a client as a party, and run **claim-evaluation** or
-   **packet-review** from the matter page. For **I-130 expedite build**, also
-   fill in the optional case note (I-797C receipt details, the urgency, in
-   your own words) — the rest comes from uploaded documents.
+4. Create a matter, add a client as a party, and run **claim-evaluation**,
+   **packet-review**, **AOS packet review**, or **VAWA packet review** from
+   the matter page. For **I-130 expedite build**, also fill in the optional
+   case note (I-797C receipt details, the urgency, in your own words) — the
+   rest comes from uploaded documents.
+
+### Skill runs now go through a background queue
+
+Triggering a skill run inserts a `queued` row and returns immediately; the
+`npm run worker` process (`src/worker.ts`, using `pg-boss` against
+`QUEUE_DATABASE_URL`) picks it up, runs the same agentic loop that used to
+run inline, and updates the row to `running` then `completed`/`failed`. The
+matter page polls for status while any run is `queued`/`running`, so no
+manual refresh is needed. A run that fails is not automatically retried
+(these loops can have side effects like a live fetch or a generated
+document, so blind retry isn't safe) — re-trigger it from the UI to start a
+fresh row.
 
 ### Running I-130 expedite build locally
 
@@ -106,15 +130,19 @@ test the docx pipeline locally, either:
 
 Per the architecture plan, this is a first slice, not the full product:
 
-- Only 3 of the firm's 27 skills are wired up (`claim-evaluation`,
-  `packet-review`, `i130-expedite-build`). The rest are in `skills-content/`
-  as reference but not yet in the Skill Runner.
-- The docx-generation pipeline and the live-verification tool
-  (`fetch_uscis_page`) exist and are wired into `i130-expedite-build`, but
-  they run inline in the same request/action rather than on a background
-  queue — fine for one letter at a time, but there's no pg-boss worker yet
-  for real concurrency or retry. See "Running I-130 expedite build locally"
-  above for the local binary dependency this introduces.
+- Only 5 of the firm's 27 skills are wired up (`claim-evaluation`,
+  `packet-review`, `i130-expedite-build`, `aos-packet-review`,
+  `vawa-packet-review`). The rest are in `skills-content/` as reference but
+  not yet in the Skill Runner.
+- Skill runs now execute in the `npm run worker` process via pg-boss (see
+  above) instead of inline in the request, so there's real concurrency
+  across runs. There's no retry on failure by design (see above), and no
+  dead-letter/alerting UI yet if a run gets stuck — a crashed worker mid-run
+  leaves the row in `running` rather than `failed`. The worker still needs
+  `python3`/`soffice`/`pdftoppm` on `PATH` to actually execute
+  `i130-expedite-build`'s docx generation — see "Running I-130 expedite
+  build locally" above for the same local binary dependency, now living in
+  the worker process instead of the web process.
 - No self-serve signup/billing — tenants are onboarded by hand (create their
   Clerk organization, they sign up, done).
 - No automated form/law-change monitoring job yet — re-run `customize` /
@@ -129,9 +157,63 @@ Per the architecture plan, this is a first slice, not the full product:
 
 ## 4. Deployment (Fly.io)
 
-Not yet set up. When you're ready to deploy: create a Fly app for the
-Next.js server, and a second Fly app with Node + Python3 + LibreOffice +
-poppler-utils (`pip install -r requirements.txt` on top of that image) for
-the worker — that's where `i130-expedite-build`'s docx generation should
-actually run in production, not inline in a web request. Set the same env
-vars from `.env.local` as Fly secrets (`fly secrets set KEY=value`).
+**This is a staging/test deploy path — use synthetic data only.** Real
+client PII (asylum narratives, medical/criminal history, A-numbers) should
+not go through this until the security baseline in the architecture plan is
+actually done: Anthropic Zero Data Retention applied for, real malware
+scanning wired in (today it's a placeholder — see above), a verified
+backup/restore drill, and a written incident-response procedure.
+
+Two Fly apps, same org: `Dockerfile` (the Next.js server) and
+`Dockerfile.worker` (Node + Python3 + LibreOffice + poppler-utils — this is
+also the first environment where `i130-expedite-build`'s docx generation can
+actually run; those binaries were never available on a local Windows dev
+machine).
+
+1. Create a Fly.io account and install `flyctl`, then `fly auth login`.
+2. Do "1. Create the external accounts" above for Neon, Clerk, AWS, and
+   Anthropic if you haven't already — you're about to hand their values to
+   Fly as secrets.
+3. `fly apps create <a-unique-web-app-name>` and
+   `fly apps create <a-unique-worker-app-name>` (Fly app names are global,
+   so pick something unlikely to collide). Put each into the `app = "..."`
+   line of `fly.toml` and `fly.worker.toml` respectively, replacing the
+   `REPLACE-WITH-...` placeholder.
+4. Set secrets on **both** apps — `DATABASE_URL`, `QUEUE_DATABASE_URL`,
+   `ANTHROPIC_API_KEY`, `AWS_REGION`, `AWS_ACCESS_KEY_ID`,
+   `AWS_SECRET_ACCESS_KEY`, `S3_DOCUMENTS_BUCKET` — both the web app
+   (enqueues skill runs) and the worker (executes them, uploads generated
+   documents) need all of these:
+   ```bash
+   fly secrets set -a <web-app-name>    DATABASE_URL=... QUEUE_DATABASE_URL=... ANTHROPIC_API_KEY=... AWS_REGION=... AWS_ACCESS_KEY_ID=... AWS_SECRET_ACCESS_KEY=... S3_DOCUMENTS_BUCKET=...
+   fly secrets set -a <worker-app-name> DATABASE_URL=... QUEUE_DATABASE_URL=... ANTHROPIC_API_KEY=... AWS_REGION=... AWS_ACCESS_KEY_ID=... AWS_SECRET_ACCESS_KEY=... S3_DOCUMENTS_BUCKET=...
+   ```
+   Then, web app only:
+   ```bash
+   fly secrets set -a <web-app-name> CLERK_SECRET_KEY=... CLERK_WEBHOOK_SECRET=placeholder-until-step-7
+   ```
+5. Deploy both:
+   ```bash
+   fly deploy -c fly.toml --build-arg NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY=<your real publishable key>
+   fly deploy -c fly.worker.toml
+   fly scale count 1 -a <worker-app-name>
+   ```
+   (`NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY` must be the real key at build time —
+   Next.js inlines `NEXT_PUBLIC_*` vars into the client bundle. It's meant to
+   be public, unlike the secret keys above, which are only ever set as Fly
+   secrets and never passed as a build arg.)
+6. From your own machine, with `.env.local`'s `DATABASE_URL` pointed at the
+   same real Neon database: `npm run db:migrate` then `npm run db:seed-skills`.
+7. Note the web app's URL (`https://<web-app-name>.fly.dev`). Back in the
+   Clerk dashboard, add the webhook endpoint at
+   `https://<web-app-name>.fly.dev/api/webhooks/clerk`, subscribed to
+   `organization.*` and `organizationMembership.*`. Copy the real signing
+   secret and `fly secrets set CLERK_WEBHOOK_SECRET=<real value> -a <web-app-name>`.
+8. Open the app, sign up, create your firm's organization. If the tenant
+   doesn't get created, the app's first-load message will say so — that
+   means the webhook from step 7 isn't reaching it yet.
+
+Then run through "2. First-time local setup" step 3-4 against the deployed
+app (Practice Profile, a synthetic test matter, a skill run) to confirm
+everything works end to end, including `i130-expedite-build`'s docx
+generation this time.

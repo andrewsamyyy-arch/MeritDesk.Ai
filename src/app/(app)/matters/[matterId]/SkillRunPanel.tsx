@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useTransition } from "react";
+import { useEffect, useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
 import type { skillRuns } from "@/db/schema";
 import type {
@@ -8,10 +8,18 @@ import type {
   ClaimEvaluationOutput,
   PacketReviewOutput,
   I130ExpediteBuildOutput,
+  AosPacketReviewOutput,
+  VawaPacketReviewOutput,
 } from "@/services/skill-runner/schemas";
 import { triggerSkillRunAction } from "./skill-actions";
 import { getDocumentDownloadUrlAction } from "../actions";
-import { ClaimEvaluationView, PacketReviewView, I130ExpediteBuildView } from "./SkillRunOutput";
+import {
+  ClaimEvaluationView,
+  PacketReviewView,
+  I130ExpediteBuildView,
+  AosPacketReviewView,
+  VawaPacketReviewView,
+} from "./SkillRunOutput";
 
 type SkillRun = typeof skillRuns.$inferSelect;
 
@@ -19,6 +27,8 @@ const SKILLS: { name: SupportedSkillName; label: string; needsNote?: boolean }[]
   { name: "claim-evaluation", label: "Run claim evaluation" },
   { name: "packet-review", label: "Run packet review" },
   { name: "i130-expedite-build", label: "Build I-130 expedite request", needsNote: true },
+  { name: "aos-packet-review", label: "Run AOS packet review" },
+  { name: "vawa-packet-review", label: "Run VAWA packet review" },
 ];
 
 const statusColor: Record<string, string> = {
@@ -35,6 +45,15 @@ export function SkillRunPanel({ matterId, runs }: { matterId: string; runs: Skil
   const [expandedId, setExpandedId] = useState<string | null>(null);
   const [attorneyNote, setAttorneyNote] = useState("");
   const router = useRouter();
+
+  // Skill runs now execute in a background worker (see src/worker.ts), so
+  // this polls for status transitions instead of getting them for free from
+  // a blocking await. Stops itself once no run is queued/running.
+  useEffect(() => {
+    if (!runs.some((r) => r.status === "queued" || r.status === "running")) return;
+    const id = setInterval(() => router.refresh(), 2000);
+    return () => clearInterval(id);
+  }, [runs, router]);
 
   function handleRun(skillName: SupportedSkillName, needsNote?: boolean) {
     setPendingSkill(skillName);
@@ -113,6 +132,12 @@ export function SkillRunPanel({ matterId, runs }: { matterId: string; runs: Skil
                         output={run.structuredOutput as I130ExpediteBuildOutput}
                         onDownloadLetter={handleDownloadLetter}
                       />
+                    )}
+                    {run.skillName === "aos-packet-review" && (
+                      <AosPacketReviewView output={run.structuredOutput as AosPacketReviewOutput} />
+                    )}
+                    {run.skillName === "vawa-packet-review" && (
+                      <VawaPacketReviewView output={run.structuredOutput as VawaPacketReviewOutput} />
                     )}
                   </>
                 )}

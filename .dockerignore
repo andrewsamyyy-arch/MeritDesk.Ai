@@ -1,0 +1,13 @@
+node_modules
+.next
+.git
+.env
+.env.*
+!.env.example
+npm-debug.log*
+.DS_Store
+Dockerfile
+Dockerfile.worker
+fly.toml
+fly.worker.toml
+README.md

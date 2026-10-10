@@ -9,6 +9,8 @@ import { skillDefinitions, skillRuns, matters, documents, practiceProfileVersion
 import { SKILL_SCHEMAS, type SupportedSkillName } from "./schemas";
 import { buildSystemPrompt, buildUserContext } from "./prompt";
 import { getSkillTools, cleanupGeneratedDocuments, type ToolExecutionContext } from "./tools";
+import { getBoss } from "@/services/queue/boss";
+import { SKILL_RUN_QUEUE } from "@/services/queue/skill-run-job";
 
 const anthropic = new Anthropic();
 
@@ -35,7 +37,13 @@ async function loadBundledReferences(skillName: string): Promise<{ path: string;
   }
 }
 
-export async function runSkill(params: {
+/**
+ * Fast path: records the SkillRun as "queued" and hands it to the pg-boss
+ * worker (see src/worker.ts), then returns immediately. The actual agentic
+ * loop runs in processSkillRun below, out-of-process, so this no longer
+ * holds a DB transaction or an HTTP request open for the run's duration.
+ */
+export async function enqueueSkillRun(params: {
   tenantId: string;
   matterId: string;
   skillName: SupportedSkillName;
@@ -81,27 +89,90 @@ export async function runSkill(params: {
         skillDefinitionId: skillDef.id,
         skillName: skillDef.name,
         skillVersion: skillDef.version,
-        status: "running",
+        status: "queued",
         inputSnapshot: {
           practiceProfileVersionId: activeProfile?.id ?? null,
           documentIds: matterDocuments.map((d) => ({ id: d.id, version: d.version })),
+          attorneyNote: attorneyNote ?? null,
         },
         requestedBy,
-        startedAt: new Date(),
       })
       .returning();
+
+    return run.id;
+  });
+
+  const boss = await getBoss();
+  await boss.send(SKILL_RUN_QUEUE, { skillRunId: runId, tenantId }, { retryLimit: 0, expireInSeconds: 900 });
+
+  return runId;
+}
+
+/**
+ * Worker-side path: called only from src/worker.ts's pg-boss handler. Loads
+ * the queued run, executes the same agentic loop runSkill used to run
+ * inline, and updates the row to completed/failed. Bails out early (as a
+ * no-op) if the run isn't still "queued" — guards against a duplicate job
+ * delivery double-running the same SkillRun.
+ */
+export async function processSkillRun(skillRunId: string, tenantId: string): Promise<void> {
+  await withTenantContext(tenantId, async (tx) => {
+    const [run] = await tx.select().from(skillRuns).where(eq(skillRuns.id, skillRunId)).limit(1);
+    if (!run) {
+      console.warn(`processSkillRun: SkillRun ${skillRunId} not found; skipping.`);
+      return;
+    }
+    if (run.status !== "queued") {
+      console.warn(`processSkillRun: SkillRun ${skillRunId} is already "${run.status}"; skipping duplicate delivery.`);
+      return;
+    }
+
+    const [skillDef] = await tx
+      .select()
+      .from(skillDefinitions)
+      .where(eq(skillDefinitions.id, run.skillDefinitionId))
+      .limit(1);
+    if (!skillDef) throw new Error(`SkillDefinition ${run.skillDefinitionId} not found for SkillRun ${skillRunId}`);
+
+    const [matter] = await tx
+      .select()
+      .from(matters)
+      .where(and(eq(matters.id, run.matterId), eq(matters.tenantId, tenantId)))
+      .limit(1);
+    if (!matter) throw new Error("Matter not found");
+
+    const matterDocuments = await tx
+      .select()
+      .from(documents)
+      .where(and(eq(documents.tenantId, tenantId), eq(documents.matterId, run.matterId)));
+
+    const inputSnapshot = run.inputSnapshot as {
+      practiceProfileVersionId: string | null;
+      attorneyNote?: string | null;
+    };
+    let practiceProfileMarkdown: string | null = null;
+    if (inputSnapshot.practiceProfileVersionId) {
+      const [profile] = await tx
+        .select()
+        .from(practiceProfileVersions)
+        .where(eq(practiceProfileVersions.id, inputSnapshot.practiceProfileVersionId))
+        .limit(1);
+      practiceProfileMarkdown = profile?.renderedMarkdown ?? null;
+    }
+
+    await tx.update(skillRuns).set({ status: "running", startedAt: new Date() }).where(eq(skillRuns.id, run.id));
 
     try {
       const { output, verificationLog } = await executeSkillLoop({
         tenantId,
-        matterId,
-        requestedBy,
-        skillName,
+        matterId: run.matterId,
+        requestedBy: run.requestedBy,
+        skillName: skillDef.name as SupportedSkillName,
         skillMarkdown: skillDef.skillMarkdown,
-        practiceProfileMarkdown: activeProfile?.renderedMarkdown ?? null,
+        practiceProfileMarkdown,
         matter,
         matterDocuments,
-        attorneyNote,
+        attorneyNote: inputSnapshot.attorneyNote ?? undefined,
       });
 
       await tx
@@ -110,7 +181,7 @@ export async function runSkill(params: {
           status: "completed",
           structuredOutput: output,
           verificationLog,
-          escalationFlags: extractEscalationFlags(skillName, output),
+          escalationFlags: extractEscalationFlags(skillDef.name as SupportedSkillName, output),
           completedAt: new Date(),
         })
         .where(eq(skillRuns.id, run.id));
@@ -125,11 +196,7 @@ export async function runSkill(params: {
         .where(eq(skillRuns.id, run.id));
       throw err;
     }
-
-    return run.id;
   });
-
-  return runId;
 }
 
 function extractEscalationFlags(skillName: SupportedSkillName, output: unknown): string[] {
@@ -143,6 +210,9 @@ function extractEscalationFlags(skillName: SupportedSkillName, output: unknown):
   if (skillName === "i130-expedite-build") {
     const qa = (output as { qaReport?: { blocking?: string[] } })?.qaReport;
     return qa?.blocking ?? [];
+  }
+  if (skillName === "aos-packet-review" || skillName === "vawa-packet-review") {
+    return (output as { escalationFlags?: string[] })?.escalationFlags ?? [];
   }
   return [];
 }

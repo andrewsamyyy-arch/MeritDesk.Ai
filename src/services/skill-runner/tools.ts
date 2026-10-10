@@ -39,7 +39,15 @@ export type SkillTool = {
 // Only these hosts are reachable via fetch_uscis_page — the point of the
 // tool is verifying against the government's own current pages, not
 // general-purpose browsing. https-only, no redirects followed off-allowlist.
-const ALLOWED_VERIFICATION_HOSTS = new Set(["www.uscis.gov", "uscis.gov", "www.justice.gov", "justice.gov"]);
+// travel.state.gov is here for the Visa Bulletin (vawa-packet-review's
+// LPR-abuser posture check).
+const ALLOWED_VERIFICATION_HOSTS = new Set([
+  "www.uscis.gov",
+  "uscis.gov",
+  "www.justice.gov",
+  "justice.gov",
+  "travel.state.gov",
+]);
 
 function stripHtmlToText(html: string): string {
   return html
@@ -65,7 +73,7 @@ export const fetchUscisPageTool: SkillTool = {
   definition: {
     name: "fetch_uscis_page",
     description:
-      "Fetch a live page from uscis.gov or justice.gov (EOIR) to confirm current criteria, mailing addresses, processing times, or form editions before relying on them. Only these two domains are reachable. Returns the page's visible text. Every call is logged with its URL and timestamp as this run's verification log.",
+      "Fetch a live page from uscis.gov, justice.gov (EOIR), or travel.state.gov (Visa Bulletin) to confirm current criteria, mailing addresses, processing times, form editions, or visa cutoff dates before relying on them. Only these domains are reachable. Returns the page's visible text. Every call is logged with its URL and timestamp as this run's verification log.",
     input_schema: {
       type: "object",
       properties: {
@@ -225,6 +233,11 @@ export function getSkillTools(skillName: string): Record<string, SkillTool> {
       fetch_uscis_page: { definition: fetchUscisPageTool.definition, execute: executeFetchWithLogging },
       generate_docx: generateI130ExpediteDocxTool,
       render_and_qa_docx: renderAndQaDocxTool,
+    };
+  }
+  if (skillName === "vawa-packet-review") {
+    return {
+      fetch_uscis_page: { definition: fetchUscisPageTool.definition, execute: executeFetchWithLogging },
     };
   }
   return {};

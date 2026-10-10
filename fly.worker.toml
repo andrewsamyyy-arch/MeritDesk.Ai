@@ -1,0 +1,22 @@
+# Background job worker — no public port, so no [http_service] block. This
+# consumes the "skill-run" pg-boss queue (see src/worker.ts) and is where
+# i130-expedite-build's docx generation actually runs (Python3/LibreOffice/
+# poppler-utils live in Dockerfile.worker, not the web app's image).
+#
+# `app` below is a placeholder — run `fly apps create <your-unique-name>`
+# first and replace this with whatever name you got.
+app = "REPLACE-WITH-YOUR-WORKER-APP-NAME"
+primary_region = "iad"
+
+[build]
+  dockerfile = "Dockerfile.worker"
+
+# No [http_service]/[[services]] — this app never scales to zero on
+# idle-connection grounds because it has no service to idle. After the first
+# deploy, run `fly scale count 1 -a <your-worker-app-name>` to guarantee
+# exactly one always-on machine (otherwise a fresh app can be created with
+# zero running machines, and queued skill runs would never get picked up).
+
+[[vm]]
+  size = "shared-cpu-1x"
+  memory = "1gb"
