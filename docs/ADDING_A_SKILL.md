@@ -43,8 +43,9 @@ What the runner does with the directory (`src/services/skill-runner/skill-conten
   name, each under a `# references/<file>.md` heading. Only `.md` files
   directly in `references/` are inlined. Nothing in `assets/` or `scripts/`
   is sent to the model.
-- The tenant's active Practice Profile (rendered Markdown) is appended last
-  as `# PRACTICE_PROFILE.md`. `skills-content/_shared/PRACTICE_PROFILE.template.md`
+- The tenant's active Practice Profile (rendered Markdown) is appended
+  as `# PRACTICE_PROFILE.md`, then the tenant's `# FIRM IDENTITY` section
+  last (see 2.8). `skills-content/_shared/PRACTICE_PROFILE.template.md`
   is the plugin's blank template, kept for reference only; the app does not
   read it.
 - Line endings are normalized to LF before prompting and hashing.
@@ -265,7 +266,7 @@ itself; never list it. Keys available today:
 |-----|------------------|--------------|---------------------|
 | `fetch_uscis_page` | `fetch_uscis_page` | Fetches an https page on uscis.gov, justice.gov (EOIR), or travel.state.gov and returns its text. Every call is written to the run's verification log by the app, not the model. | network |
 | `generate_document` | `generate_document` | The generic, firm-neutral Word builder. Input `{ file_name, spec }`; the spec (`documentSpecSchema` in `src/services/skill-runner/document-spec.ts`) has a title, optional counsel block, court heading lines, caption (simple lines, or a two-column "In the Matter of" table), sections with headings and blocks (`paragraph` with style body / quote / indented, `numbered` with `start`, `bulleted`, `table`, `page_break`, `signature`, `spacer`), footer text, font, size, line spacing, page numbers, a confidentiality banner, and a `plain_ascii` gate. Defaults: Times New Roman 12, 1 inch margins, justified body, 0.5 inch first-line indent, centered page numbers. Inline `**bold**`, `*italic*`, `__underline__`. Runs `src/services/docx-generator/templates/make_document.py`, stores the .docx on the matter as a `generated_draft` document, renders page images, and returns the document_id. Use it for every drafting skill that has no generator script of its own. | python3 + python-docx, soffice, pdftoppm |
-| `generate_docx_i130` | `generate_docx` | Runs `skills-content/i130-expedite-build/assets/make_expedite_letter.py` on a JSON spec, stores the .docx as a matter document, renders page images. i130-expedite-build only. | (as above) |
+| `generate_docx_i130` | `generate_docx` | Runs `src/services/docx-generator/templates/i130-expedite/make_expedite_letter.py` (the multi-tenant copy of the skill's `assets/make_expedite_letter.py`) on the letter content the model writes, with the letterhead and signer filled in server-side from the firm identity (2.8), stores the .docx as a matter document, renders page images. i130-expedite-build only. | (as above) |
 | `render_and_qa_docx` | `render_and_qa_docx` | Returns page images (at most 20 per call; `first_page` / `last_page` for more) of a document generated earlier in the run, or of any malware-clean Word document already on the matter. Use with a generator key, or alone in a review skill that must see a Word file's layout. | soffice, pdftoppm |
 
 Use `fetch_uscis_page` for any skill whose SKILL.md has a run-time
@@ -298,6 +299,9 @@ Adding a new tool (only when the skill needs one that does not exist):
      description: "Generate the <document> as a .docx from a JSON spec. Returns a document_id; call render_and_qa_docx with it before finalizing your report.",
      specSchema: fooSpecSchema,                       // zod object, exported from skills/<name>.ts
      scriptPath: "<name>/scripts/<script>.py",        // relative to skills-content/
+     // or, for an adapted copy of a firm script (see 2.8):
+     // templatePath: "<name>/<script>.py",           // relative to src/services/docx-generator/templates/
+     // completeSpec: completeFooSpec,                // fills letterhead/signer server-side (2.8)
      outputFileName: "<File_Name>.docx",
    });
    // TOOL_REGISTRY entry: generate_docx_<short-name>: generateFooDocxTool,
@@ -314,7 +318,9 @@ Adding a new tool (only when the skill needs one that does not exist):
    `skills-content/<name>/scripts/` rather than editing the firm's script,
    and say so in your change. Mirror the script's spec as a zod schema in
    the skill module (as `i130ExpediteLetterSpecSchema` does) and add any
-   new Python dependency to `requirements.txt`.
+   new Python dependency to `requirements.txt`. A script that hard-codes
+   the firm's letterhead, signer or signature is not used as is: follow 2.8
+   (an adapted copy under `templates/`, `templatePath`, `completeSpec`).
 4. Two tools with the same model-facing name cannot be in one skill's
    `tools` list (`getSkillTools` throws), so each skill uses at most one
    `generate_docx_*` key.
@@ -436,7 +442,8 @@ message if either is out of range.
 
 The system prompt is SKILL.md, then the bundled references, then (only for
 skills with `generate_document`, `render_and_qa_docx`, or server tools) a
-short "How this app runs the skill" section, then the practice profile.
+short "How this app runs the skill" section, then the practice profile, then
+the FIRM IDENTITY section (2.8).
 That section maps the SKILL.md's desktop instructions onto the app's tools
 (python-docx and "present the file" become `generate_document`, "convert to
 PDF and look at every page" becomes `render_and_qa_docx`) and states the web
@@ -561,6 +568,101 @@ export const countryConditionsResearch = defineSkill({
 
 These are shapes to copy, not finished modules: the item names, enums and
 optionality must still come from the skill's own SKILL.md (2.1).
+
+### 2.8 Firm identity
+
+The firm's skills were written for one firm, The Law Firm of Nisreen S.
+Mousa, PC, and name it, its attorney and its contact details throughout: the
+SKILL.md descriptions, the house-format references and signature blocks, and
+the generator scripts (`i130-expedite-build/assets/make_expedite_letter.py`,
+`asylum-fee-proof-packet/scripts/fee_packet.py`, and the script embedded in
+`eoir-written-pleadings/SKILL.md`). The skill text stays byte-identical to
+the plugin; the app supplies each tenant's own details instead.
+
+**Where the details live.** `firm_identities` (one row per tenant: legal
+name, address lines, phone, fax, email, website, an optional letterhead
+licensure line) and `firm_attorneys` (the roster: full name, title, role
+`attorney` | `accredited_representative`, bar state and number, EOIR ID,
+email, `is_default_signer`, and a signature image), both under the tenant
+RLS policy (`src/db/migrations/0004_firm_identity.sql`). They are separate
+tables, not a section of the practice profile, because roster entries need
+stable ids (a tool names its signer by id, a signature belongs to one
+entry), signature storage keys must never reach a rendered prompt, and
+contact details change without the profile's propose/confirm cycle. Edited
+on the Firm page (`/firm`) by owner_admin and attorney users only
+(`FIRM_IDENTITY_EDIT_ROLES` in `src/lib/tenant.ts`); every change is audited
+(`firm_identity.*`, `firm_attorney.*`, `firm_signature.*`). Service:
+`src/lib/firm-identity/service.ts`.
+
+**How a skill gets them: nothing in the skill module.** `enqueueSkillRun`
+stores a snapshot in `skill_runs.input_snapshot.firmIdentity` (type
+`FirmIdentitySnapshot` in `src/lib/firm-identity/schema.ts`), and the runner
+renders it as the last section of the system prompt
+(`buildFirmIdentitySection` in `prompt.ts`). That section tells the model to
+use this firm and its default signer (or the roster member the matter or the
+case note names) wherever the skill text names the original firm, Ms. Mousa,
+Nisreen S. Mousa, or that firm's contact details; to write bracketed
+placeholders such as `[FIRM NAME]` for anything the tenant has not provided;
+and, when the identity is incomplete, to flag "firm identity setup is
+incomplete" in the report. It lists every roster entry with its id, so a
+tool can take a signer by id. It is rendered from the snapshot's content
+only (no timestamps, a fixed roster order), so a tenant's system prompt stays
+byte-identical, and cached, until its identity changes. A run keeps the
+snapshot it was queued with; a Retry takes the current identity. Do not
+repeat these instructions in schema descriptions: a report with a flags or
+open-items field already gives the model a place for the flag.
+
+**Generator tools fill letterhead and signer server-side.** A generator that
+prints a letterhead or a signature block never takes them from the model;
+otherwise the model could put another firm's letterhead, or another
+person's name or signature, on a document.
+
+1. If the firm's script hard-codes the firm, copy it to
+   `src/services/docx-generator/templates/<skill>/` and change only what
+   reads the firm (the copy under `skills-content/` stays untouched): read
+   the letterhead from a `firm` object and the signer from a `signer` object
+   in the spec, and keep the script's own checks (ASCII gate, required keys)
+   as they are. `templates/i130-expedite/make_expedite_letter.py` is the
+   example: `signer.signature` is `"image"` (the image named by
+   `signer.signature_image`, a bare file name next to `spec.json`, above the
+   typed name), `"conformed"` (`/s/ Name`, used when no image is on file),
+   or `"blank"` (space for a wet signature).
+2. In the skill module, split the spec: the content the model writes (the
+   tool's `specSchema`, with no letterhead or signer fields, and optionally a
+   `signer_attorney_id`), the firm fields, and the full spec the script reads
+   (`i130ExpediteLetterContentSchema`, `i130ExpediteLetterFirmFieldsSchema`,
+   `i130ExpediteLetterSpecSchema`). zod strips unknown keys, so a `firm` or
+   `signer` the model sends anyway is dropped.
+3. In `tools.ts`, give `createDocxGeneratorTool` a `templatePath` (instead of
+   `scriptPath`) and a `completeSpec(content, ctx)` that builds the full spec
+   from `ctx.firmIdentity` (the run's snapshot): the firm fields; the signer,
+   which is the roster entry named by `signer_attorney_id` (refused with a
+   tool error if it is not on the roster) or else the default signer; and
+   bracketed placeholders for anything missing, reported back in `notes` so
+   the model flags them. `completeI130LetterSpec` is the example.
+4. For the signature image, call `getSignerSignature(tenantId, attorneyId)`
+   (`src/lib/firm-identity/service.ts`, server-only). It returns
+   `{ bytes, mediaType, sha256, widthPx, heightPx }`, or `null` when the
+   tenant has no such roster entry or no signature is on file. It reads the
+   stored S3 version and throws when the bytes no longer match the sha256
+   recorded at upload or fail validation; return that as a tool error, never
+   fall back silently to a different signature. Pass the bytes as
+   `inputFiles` (e.g. `[{ name: "signature.png", bytes }]`: written next to
+   `spec.json`, deleted once the script has run) and name the file in the
+   spec. Record `firm_signature.applied` with `recordFirmSignatureApplied`
+   from `completeSpec`'s `inTransaction` hook, which runs in the transaction
+   that stores the generated document.
+
+Signature images are PNG or JPEG, at most 512 KB and 2400 x 1200 px. They
+are uploaded through a Server Action (never a presigned PUT), checked from
+their content and re-serialized without metadata
+(`src/lib/firm-identity/signature-image.ts`, which explains why this replaces
+the ClamAV scan for these files), stored under
+`tenants/<tenant>/firm-signatures/`, and shown in a browser only as a
+60-second presigned preview to owner_admin and attorney users. A generated
+document that embeds a signature is an ordinary matter document: anyone in
+the firm who can download documents can open it, and `render_and_qa_docx`
+shows its pages, signature included, to the model.
 
 ## 3. Register the skill (`src/services/skill-runner/skills/index.ts`)
 
@@ -715,11 +817,14 @@ vawa-packet-review. Notes for the rest. Any skill below whose deliverable is
 a Word document (bench-memo, direct-exam, closing-statement, the packet
 builds, the interview prep build) uses `generate_document` +
 `render_and_qa_docx` unless a row says otherwise, with `maxTokens: 128_000`
-when the document is long:
+when the document is long. Every skill below that names the original firm
+(descriptions, letterhead, signature blocks, examples) gets the tenant's
+details from the FIRM IDENTITY section (2.8) with no module change; only a
+firm-specific generator script needs the server-side fill:
 
 | Skill | Plugin | Bundled | Output section | Notes |
 |-------|--------|---------|----------------|-------|
-| asylum-fee-proof-packet | EOIR | references, scripts/fee_packet.py | Steps 4-6 (config, check, deliver) | Needs a generator tool around `fee_packet.py`, whose CLI is `fee_packet.py read <receipt>` / `fee_packet.py build <config.json>` (wrap it). Needs `pdfplumber` and `Pillow` in requirements.txt. Its signature image (`assets/signature.png`) is deliberately not in the repo; the tool must use the "blank" or "conformed" signature mode until per-tenant signature storage exists. The script also probes a Cowork-only `/sessions/*/mnt/...` LibreOffice helper as a fallback; harmless on the worker. |
+| asylum-fee-proof-packet | EOIR | references, scripts/fee_packet.py | Steps 4-6 (config, check, deliver) | Needs a generator tool around `fee_packet.py`, whose CLI is `fee_packet.py read <receipt>` / `fee_packet.py build <config.json>` (wrap it). Needs `pdfplumber` and `Pillow` in requirements.txt. The script hard-codes the original firm (its `FIRM` dict, the signer and the `/s/` line), and its default "image" mode uses that firm's signature (`assets/signature.png`, deliberately not in the repo): wrap an adapted copy under `src/services/docx-generator/templates/asylum-fee-proof-packet/` that reads the firm and signer from its config, filled server-side by `completeSpec`, with the signature from `getSignerSignature` (2.8). The script also probes a Cowork-only `/sessions/*/mnt/...` LibreOffice helper as a fallback; harmless on the worker. |
 | asylum-interview-prep-build | USCIS | references | "Output" | asylum category. |
 | asylum-interview-prep-review | USCIS | references | "Report format" | asylum category. |
 | asylum-merits-brief | EOIR | references | Steps 4-5 (Word document, cover note) | Produces a full brief: `tools: ["generate_document", "render_and_qa_docx"]`, `maxTokens: 128_000`; `references/house-style.md` "Word formatting specification" maps onto the spec (caption `left`/`right` with the section-mark `divider`, `line_spacing: 2`, `number_first_page: false` for the cover). The schema carries the document id plus the self-review items, not the brief text. |
@@ -735,7 +840,7 @@ when the document is long:
 | eoir-filing-compliance | EOIR | references | "Step 5: Report" template | Run-time check against the live practice manual: use `fetch_uscis_page` (justice.gov). |
 | eoir-motion-self-review | EOIR | references | "7. Write the report" template | BLOCKING / SHOULD-FIX / OPTIONAL / VERIFY / VERDICT tiers. |
 | eoir-weekly-update | EOIR | references (scripts not copied: machine-specific paths) | "Step 6. Summary and delivery" | Not a matter skill: the source for the scheduled legal-update monitoring feature. |
-| eoir-written-pleadings | EOIR | none | Steps 4-6 | The generator script is embedded in SKILL.md ("Generator script (save as make_pleadings.py)"); extracting it to `scripts/` is a firm-content change. |
+| eoir-written-pleadings | EOIR | none | Steps 4-6 | The generator script is embedded in SKILL.md ("Generator script (save as make_pleadings.py)"); extracting it to `scripts/` is a firm-content change. It hard-codes the original firm's counsel block and signer (its `FIRM` dict), so a generator built from it is an adapted copy under `src/services/docx-generator/templates/` with the firm filled server-side (2.8). |
 | evidence-organizer | shared | none | "Output format" | |
 | i90-packet-build | USCIS | none | "SECTION 7. DELIVERABLES" | |
 | i90-packet-review | USCIS | none | "Report format" | |

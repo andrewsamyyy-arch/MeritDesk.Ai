@@ -14,7 +14,7 @@ const geistMono = Geist_Mono({
 });
 
 export const metadata: Metadata = {
-  title: "Nisreen Mousa Law — Practice Platform",
+  title: "Immigration Practice Platform",
   description: "Attorney work-product review and drafting for immigration matters.",
 };
 

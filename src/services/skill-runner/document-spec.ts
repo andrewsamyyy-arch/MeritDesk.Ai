@@ -10,6 +10,11 @@ import { z } from "zod";
 // Client-safe on purpose (zod only), so skill modules and docs can refer to
 // the shape without importing server code.
 //
+// One key the script reads is never the model's: `letterhead`, which
+// generate_document adds from the run's firm identity when the spec sets
+// firm_letterhead (docs/ADDING_A_SKILL.md 2.8). It is not in this schema, so
+// a letterhead the model sends is dropped by the parse.
+//
 // Inline markup inside any text field: **bold**, *italic*, __underline__.
 // Nothing else is interpreted. A newline inside a string is a line break
 // within the same paragraph.
@@ -27,6 +32,14 @@ export const documentParagraphBlockSchema = z.object({
       "body (default): document line spacing, first-line indent, body alignment. quote: single-spaced block quote indented 1 inch on both sides. indented: body paragraph indented 0.5 inch, no first-line indent."
     ),
   align: z.enum(["left", "center", "right", "justify"]).optional().describe("Overrides the style's alignment."),
+  first_line_indent: z
+    .number()
+    .min(0)
+    .max(1.5)
+    .optional()
+    .describe(
+      "body style only: this paragraph's first-line indent in inches, overriding the document's. 0 for a flush-left date, inside address or RE block in a letter whose body paragraphs are indented."
+    ),
 });
 
 export const documentNumberedBlockSchema = z.object({
@@ -103,6 +116,12 @@ export const documentSectionSchema = z.object({
     .optional()
     .describe("Heading level. 1 (default): bold, centered. 2: bold, left. 3: bold italic, left."),
   page_break_before: z.boolean().optional().describe("Start this section on a new page."),
+  repeat_caption: z
+    .boolean()
+    .optional()
+    .describe(
+      "Print header_lines, the caption and the title again at the top of this section, before its heading, as on a brief's first text page after its cover page. The counsel block, top_right_lines and after_caption_lines are not repeated. With page_break_before they start the new page."
+    ),
   blocks: z.array(documentBlockSchema).max(500),
 });
 export type DocumentSection = z.infer<typeof documentSectionSchema>;
@@ -114,9 +133,18 @@ export const documentSpecSchema = z.object({
     .max(500)
     .describe("Document title: the Word title property, and printed centered and bold after the caption."),
   show_title: z.boolean().optional().describe("Print the title (default true). False when a section already carries it."),
+  firm_letterhead: z
+    .boolean()
+    .optional()
+    .describe(
+      "Print this firm's letterhead at the top of the first page: the firm name, address lines, licensure line and website centered, then the phone with \"Email Address\" and the fax with the email address, a rule under them. The app fills it from the firm identity (the FIRM IDENTITY section); never type a letterhead into header_lines, counsel_block or the caption."
+    ),
   counsel_block: lines
     .optional()
     .describe("Counsel's name, bar number, firm, address and phone, single-spaced at the top left of the first page."),
+  top_right_lines: lines
+    .optional()
+    .describe("Single-spaced lines flush right at the top of the first page, level with the counsel block, e.g. a detention status \"NON-DETAINED\"."),
   header_lines: lines
     .optional()
     .describe("Agency or court heading, centered and bold above the caption, e.g. \"UNITED STATES DEPARTMENT OF JUSTICE\"."),
@@ -132,6 +160,9 @@ export const documentSpecSchema = z.object({
         .describe("Character repeated down the middle of a two-column caption; default \")\"."),
     })
     .optional(),
+  after_caption_lines: lines
+    .optional()
+    .describe("Single-spaced lines flush left after the caption and before the title, on the first page only, e.g. the Immigration Judge and the next hearing date and time."),
   sections: z.array(documentSectionSchema).min(1).max(200),
   footer_text: z.string().max(300).optional().describe("Small text centered in the footer of every page."),
   font: z.string().max(60).optional().describe("Default \"Times New Roman\"."),
@@ -158,6 +189,12 @@ export const documentSpecSchema = z.object({
     .boolean()
     .optional()
     .describe("Refuse to build if any text has a non-ASCII character (em dash, curly quote, accent), listing where each one is."),
+  forbid_typographic_punctuation: z
+    .boolean()
+    .optional()
+    .describe(
+      "Refuse to build if any text has an em dash, en dash, or curly quotation mark or apostrophe, listing where each one is. Unlike plain_ascii, other characters (a section sign, an accent in a name) are allowed."
+    ),
 });
 export type DocumentSpec = z.infer<typeof documentSpecSchema>;
 

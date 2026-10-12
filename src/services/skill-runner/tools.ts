@@ -3,7 +3,10 @@ import path from "node:path";
 import crypto from "node:crypto";
 import type Anthropic from "@anthropic-ai/sdk";
 import type { z } from "zod";
+import type { db } from "@/db/client";
 import { createGeneratedDocument, getMatterDocument } from "@/lib/documents/service";
+import { getSignerSignature, recordFirmSignatureApplied } from "@/lib/firm-identity/service";
+import { defaultSigner, type FirmIdentitySnapshot } from "@/lib/firm-identity/schema";
 import { getObjectBytes } from "@/lib/s3";
 import { detectFileKind } from "@/lib/documents/file-kind";
 import { isWordprocessingDocument } from "@/lib/documents/ooxml";
@@ -12,15 +15,42 @@ import {
   renderDocxToImages,
   readGeneratedFile,
   cleanupWorkDir,
+  DOCX_TEMPLATES_DIR,
   GENERIC_DOCUMENT_SCRIPT,
+  type GeneratorInputFile,
 } from "@/services/docx-generator/generate";
 import { getSkillModule } from "./skills";
-import { i130ExpediteLetterSpecSchema } from "./skills/i130-expedite-build";
+import {
+  i130ExpediteLetterContentSchema,
+  i130ExpediteLetterSpecSchema,
+  type I130ExpediteLetterContent,
+  type I130ExpediteLetterSpec,
+} from "./skills/i130-expedite-build";
 import { generateDocumentInputSchema } from "./document-spec";
 import { SKILLS_CONTENT_DIR } from "./skill-content";
 import { toJsonSchemaObject } from "./json-schema";
 import type { ToolKey } from "./tool-keys";
 import type { VerificationLogEntry } from "./verification-log";
+// Per-skill tools (./tools/). Each imports only types from this module,
+// except tools/eoir-written-pleadings.ts, which builds its tool with
+// createDocxGeneratorTool on first use (never while the modules load).
+import { buildFeePacketTool } from "./tools/asylum-fee-proof-packet";
+import { loadAsylumInterviewPrepReviewTool } from "./tools/asylum-interview-prep-build";
+import { fetchEcfrSectionTool } from "./tools/eoir-filing-compliance";
+import { generateEoirWrittenPleadingsDocxTool } from "./tools/eoir-written-pleadings";
+import { fillUscisFormPdfTool, loadI90PacketReviewTool } from "./tools/i90-packet-build";
+import { makeCorrectedCopyTool } from "./tools/orthography-check";
+import {
+  fillPacketBuildPdfFormTool,
+  listPacketBuildPdfFormFieldsTool,
+  loadPacketBuildCompanionSkillTool,
+} from "./tools/packet-build";
+import {
+  fillVawaPdfFormTool,
+  listVawaPdfFormFieldsTool,
+  loadOrthographyCheckTool,
+  loadVawaPacketReviewTool,
+} from "./tools/vawa-packet-build";
 
 export type { VerificationLogEntry } from "./verification-log";
 
@@ -42,6 +72,14 @@ export type ToolExecutionContext = {
   tenantId: string;
   matterId: string;
   requestedBy: string;
+  /** The skill_runs row (null when the loop runs outside a stored run, as in tests). */
+  skillRunId: string | null;
+  /**
+   * The firm identity the run was queued with (input_snapshot.firmIdentity),
+   * the same one its system prompt shows. Generators fill letterhead and
+   * signer fields from it server-side, never from the model's input.
+   */
+  firmIdentity: FirmIdentitySnapshot | null;
   verificationLog: VerificationLogEntry[];
   generatedDocuments: Map<string, GeneratedDocumentEntry>;
   /**
@@ -83,10 +121,15 @@ const ALLOWED_VERIFICATION_HOSTS = new Set([
   "travel.state.gov",
 ]);
 const MAX_VERIFICATION_REDIRECTS = 5;
-// Most of a page is markup; the model gets at most 20,000 characters of
-// text anyway. Reading stops here, so an endless or huge body cannot
-// exhaust the worker's memory.
+// Most of a page is markup. Reading stops here, so an endless or huge body
+// cannot exhaust the worker's memory.
 const MAX_VERIFICATION_BODY_BYTES = 2 * 1024 * 1024;
+// Text one call returns; the model reads the rest of a longer page (a
+// practice manual chapter) in further calls with `offset`, never silently cut.
+const VERIFICATION_TEXT_CHARS = 20_000;
+// What the tool can read as text. Anything else (a PDF on justice.gov) would
+// come back as decoded binary, so it is refused and logged as failed.
+const READABLE_CONTENT_TYPES = new Set(["text/html", "text/plain", "application/xhtml+xml"]);
 const VERIFICATION_FETCH_TIMEOUT_MS = 15_000;
 const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
 
@@ -150,8 +193,12 @@ type VerificationFetch = {
  * (`requestedUrl`) and every hop in between (`redirects`).
  */
 async function fetchVerificationPage(input: unknown): Promise<VerificationFetch> {
-  const { url } = (input ?? {}) as { url?: unknown };
+  const { url, offset: rawOffset } = (input ?? {}) as { url?: unknown; offset?: unknown };
   if (typeof url !== "string" || !url) return { content: "Missing required field: url", isError: true, log: null };
+  if (rawOffset !== undefined && (typeof rawOffset !== "number" || !Number.isInteger(rawOffset) || rawOffset < 0)) {
+    return { content: "offset must be a whole number of characters, 0 or more.", isError: true, log: null };
+  }
+  const offset = typeof rawOffset === "number" ? rawOffset : 0;
 
   let current: URL;
   try {
@@ -210,11 +257,37 @@ async function fetchVerificationPage(input: unknown): Promise<VerificationFetch>
         continue;
       }
 
+      const contentType = (res.headers.get("content-type") ?? "").split(";")[0].trim().toLowerCase();
+      if (contentType && !READABLE_CONTENT_TYPES.has(contentType)) {
+        await res.body?.cancel().catch(() => {});
+        return {
+          content:
+            `Fetch failed: ${current.toString()} is ${contentType}, not a web page, so nothing from it was read. ` +
+            "If you have web_fetch, use it for this URL (it reads PDFs); otherwise treat what it would have confirmed as unverified.",
+          isError: true,
+          log: logEntry("unsupported_content_type"),
+        };
+      }
+
       const { text: body, truncated } = await readCappedBody(res, MAX_VERIFICATION_BODY_BYTES);
-      const text = stripHtmlToText(body).slice(0, 20_000);
+      const fullText = stripHtmlToText(body);
+      if (offset > 0 && offset >= fullText.length) {
+        return {
+          content: `offset ${offset} is past the end of ${current.toString()}, whose text has ${fullText.length} characters.`,
+          isError: true,
+          log: logEntry(res.status),
+        };
+      }
+      const text = fullText.slice(offset, offset + VERIFICATION_TEXT_CHARS);
+      const end = offset + text.length;
+      const range =
+        offset > 0 || end < fullText.length
+          ? ` - characters ${offset}-${end} of ${fullText.length} shown` +
+            (end < fullText.length ? `; call again with offset ${end} for the rest` : "")
+          : "";
       const via = redirects.length ? ` (redirected from ${requestedUrl})` : "";
       const content =
-        `[Fetched ${current.toString()}${via} - HTTP ${res.status} - ${new Date().toISOString()}` +
+        `[Fetched ${current.toString()}${via} - HTTP ${res.status} - ${new Date().toISOString()}${range}` +
         `${truncated ? ` - only the first ${MAX_VERIFICATION_BODY_BYTES / (1024 * 1024)} MB were read` : ""}]\n\n${text}`;
       return {
         content,
@@ -245,11 +318,18 @@ export const fetchUscisPageTool: SkillTool = {
   definition: {
     name: "fetch_uscis_page",
     description:
-      "Fetch a live page from uscis.gov, justice.gov (EOIR), or travel.state.gov (Visa Bulletin) to confirm current criteria, mailing addresses, processing times, form editions, or visa cutoff dates before relying on them. Only these domains are reachable, and redirects are followed only within them. Returns the page's visible text. Every call is logged with its URL and timestamp as this run's verification log.",
+      "Fetch a live page from uscis.gov, justice.gov (EOIR), or travel.state.gov (Visa Bulletin) to confirm current criteria, mailing addresses, processing times, form editions, or visa cutoff dates before relying on them. Only these domains are reachable, and redirects are followed only within them. " +
+      "Returns the page's visible text, at most 20,000 characters per call: when the result header says more remains, call again with the offset it gives. Only web pages (HTML or plain text) are read; a PDF is refused. " +
+      "Every call is logged with its URL and timestamp as this run's verification log.",
     input_schema: {
       type: "object",
       properties: {
         url: { type: "string", description: "Full https:// URL on uscis.gov, justice.gov or travel.state.gov" },
+        offset: {
+          type: "integer",
+          minimum: 0,
+          description: "Character offset in the page's text to start from, to read the rest of a long page (default 0).",
+        },
       },
       required: ["url"],
     },
@@ -275,7 +355,8 @@ async function executeFetchWithLogging(input: unknown, ctx: ToolExecutionContext
 async function storeGeneratedDocx(
   ctx: ToolExecutionContext,
   generated: { docxPath: string; pageImagePaths: string[]; workDir: string },
-  fileName: string
+  fileName: string,
+  inTransaction?: (tx: typeof db, documentId: string) => Promise<void>
 ): Promise<string> {
   const docxBuffer = await readGeneratedFile(generated.docxPath);
   const documentRow = await createGeneratedDocument({
@@ -286,6 +367,7 @@ async function storeGeneratedDocx(
     body: docxBuffer,
     uploadedBy: ctx.requestedBy,
     type: "generated_draft",
+    inTransaction,
   });
   ctx.generatedDocuments.set(documentRow.id, {
     documentRowId: documentRow.id,
@@ -297,25 +379,59 @@ async function storeGeneratedDocx(
 }
 
 /**
+ * A generator spec after the server completed it (createDocxGeneratorTool's
+ * completeSpec): the spec the script reads, files written next to it, notes
+ * for the model about what the server filled in, and a hook that runs in the
+ * transaction that stores the generated document (for audit entries).
+ */
+export type CompletedGeneratorSpec = {
+  spec: Record<string, unknown>;
+  inputFiles?: GeneratorInputFile[];
+  notes?: string[];
+  inTransaction?: (tx: typeof db, documentId: string) => Promise<void>;
+  /**
+   * The stored document's file name for this call, when it depends on the
+   * content (e.g. the client's surname); made safe with safeDocxFileName.
+   * Defaults to the tool's outputFileName.
+   */
+  fileName?: string;
+};
+
+/**
  * Builds a skill's "write the .docx from a JSON spec" tool around a Python
- * generator script bundled with that skill (skills-content/<skill>/assets/
- * or scripts/). The script is run on the worker image via
- * generateDocxWithPreview (python3 + soffice + pdftoppm; see
+ * generator script: one bundled with the skill and used as is
+ * (`scriptPath`, relative to skills-content/), or an adapted copy under
+ * src/services/docx-generator/templates/ (`templatePath`), for a firm
+ * script that had to change for multi-tenancy. The script is run on the
+ * worker image via generateDocxWithPreview (python3 + soffice + pdftoppm; see
  * src/services/docx-generator/generate.ts), the result is stored as a
  * generated_draft Document on the matter, and its rendered pages are kept
  * on ctx for render_and_qa_docx. Without those binaries on PATH the tool
  * returns a clear "binary not found" tool error instead of a document.
+ *
+ * `completeSpec` turns the model's validated input into the script's spec
+ * server-side: it is how fields the model must not control (letterhead,
+ * signer, signature image) are filled from the firm identity on ctx. Leave
+ * those fields out of `specSchema`, so the model never sends them.
  */
-export function createDocxGeneratorTool(params: {
-  /** The name the model sees and calls. */
-  toolName: string;
-  description: string;
-  /** Validates the model's spec before the script runs; also the tool's input_schema. */
-  specSchema: z.ZodType<Record<string, unknown>>;
-  /** Path to the generator script, relative to skills-content/. */
-  scriptPath: string;
-  outputFileName: string;
-}): SkillTool {
+export function createDocxGeneratorTool<TSpec extends Record<string, unknown>>(
+  params: {
+    /** The name the model sees and calls. */
+    toolName: string;
+    description: string;
+    /** Validates the model's input before anything runs; also the tool's input_schema. */
+    specSchema: z.ZodType<TSpec>;
+    outputFileName: string;
+    completeSpec?: (spec: TSpec, ctx: ToolExecutionContext) => Promise<CompletedGeneratorSpec | { error: string }>;
+  } & (
+    | { /** Path to a skill's bundled script, relative to skills-content/. */ scriptPath: string; templatePath?: undefined }
+    | { /** Path to an adapted script, relative to src/services/docx-generator/templates/. */ templatePath: string; scriptPath?: undefined }
+  )
+): SkillTool {
+  const scriptPath =
+    params.templatePath !== undefined
+      ? path.join(DOCX_TEMPLATES_DIR, params.templatePath)
+      : path.join(SKILLS_CONTENT_DIR, params.scriptPath);
   return {
     definition: {
       name: params.toolName,
@@ -331,32 +447,193 @@ export function createDocxGeneratorTool(params: {
         };
       }
 
+      let completed: CompletedGeneratorSpec = { spec: parsed.data };
+      if (params.completeSpec) {
+        const completion = await params.completeSpec(parsed.data, ctx);
+        if ("error" in completion) return { content: completion.error, isError: true };
+        completed = completion;
+      }
+
+      const outputFileName = completed.fileName ? safeDocxFileName(completed.fileName) : params.outputFileName;
       let result;
       try {
         result = await generateDocxWithPreview({
-          scriptPath: path.join(SKILLS_CONTENT_DIR, params.scriptPath),
-          spec: parsed.data,
-          outputFileName: params.outputFileName,
+          scriptPath,
+          spec: completed.spec,
+          outputFileName,
+          inputFiles: completed.inputFiles,
         });
       } catch (err) {
         return { content: err instanceof Error ? err.message : String(err), isError: true };
       }
 
-      const documentId = await storeGeneratedDocx(ctx, result, params.outputFileName);
+      const documentId = await storeGeneratedDocx(ctx, result, outputFileName, completed.inTransaction);
       return {
-        content: `Generated document_id: ${documentId} (${result.pageImagePaths.length} page(s)). Call render_and_qa_docx with this ID before finalizing your report.`,
+        content: [
+          `Generated document_id: ${documentId} (${result.pageImagePaths.length} page(s)). Call render_and_qa_docx with this ID before finalizing your report.`,
+          ...(completed.notes ?? []),
+        ].join(" "),
       };
     },
+  };
+}
+
+/**
+ * The firm's letterhead as the generator scripts take it (the i130 letter's
+ * `firm` object, make_document.py's `letterhead`): the run's firm identity,
+ * with a bracketed placeholder, pushed onto `placeholders`, for each detail
+ * a letterhead needs and the tenant has not provided. Optional details
+ * (fax, licensure line, website) are left out when absent.
+ */
+export type FirmLetterheadFields = {
+  name: string;
+  address_lines: string[];
+  phone: string;
+  email: string;
+  fax?: string;
+  licensure_line?: string;
+  website?: string;
+};
+
+export function firmLetterheadFields(
+  identity: FirmIdentitySnapshot | null,
+  placeholders: string[]
+): FirmLetterheadFields {
+  const orPlaceholder = (value: string | null | undefined, placeholder: string): string => {
+    if (value) return value;
+    placeholders.push(placeholder);
+    return placeholder;
+  };
+  const firm = identity?.firm ?? null;
+  return {
+    name: orPlaceholder(firm?.legalName, "[FIRM NAME]"),
+    address_lines: firm?.addressLines.length ? firm.addressLines : [orPlaceholder(null, "[FIRM ADDRESS]")],
+    phone: orPlaceholder(firm?.phone, "[FIRM PHONE]"),
+    email: orPlaceholder(firm?.email, "[FIRM EMAIL]"),
+    ...(firm?.fax ? { fax: firm.fax } : {}),
+    ...(firm?.licensureLine ? { licensure_line: firm.licensureLine } : {}),
+    ...(firm?.website ? { website: firm.website } : {}),
+  };
+}
+
+const SIGNATURE_DESCRIPTIONS: Record<I130ExpediteLetterSpec["signer"]["signature"], string> = {
+  image: "their signature image above the typed name",
+  conformed: "a /s/ line above the typed name (no signature image is on file)",
+  blank: "blank space for a handwritten signature",
+};
+
+/**
+ * Completes the expedite letter spec from the run's firm identity
+ * (ctx.firmIdentity, the snapshot its prompt shows). The letterhead and the
+ * signature block are always the server's: the model's input schema has no
+ * such fields, and unknown keys are stripped by the parse. The signer is the
+ * roster entry the model names by id, or the default signer; their stored
+ * signature image (getSignerSignature, which checks it is the image the
+ * firm uploaded) goes above the typed name, or a /s/ line when none is on
+ * file, or blank space when the model asks for a wet signature. Missing
+ * identity details are printed as bracketed placeholders and named in the
+ * tool result so the report flags them.
+ */
+export async function completeI130LetterSpec(
+  content: I130ExpediteLetterContent,
+  ctx: ToolExecutionContext
+): Promise<CompletedGeneratorSpec | { error: string }> {
+  const identity = ctx.firmIdentity;
+  const { signer_attorney_id: requestedSignerId, wet_signature: wetSignature, ...letter } = content;
+
+  let signer = defaultSigner(identity);
+  if (requestedSignerId?.trim()) {
+    signer = identity?.attorneys.find((a) => a.id === requestedSignerId.trim()) ?? null;
+    if (!signer) {
+      return {
+        error: `signer_attorney_id "${requestedSignerId}" is not on this firm's roster. Use an id from the FIRM IDENTITY section, or leave it out to use the default signer.`,
+      };
+    }
+  }
+
+  const placeholders: string[] = [];
+  const orPlaceholder = (value: string | null | undefined, placeholder: string): string => {
+    if (value) return value;
+    placeholders.push(placeholder);
+    return placeholder;
+  };
+  const firmFields: I130ExpediteLetterSpec["firm"] = firmLetterheadFields(identity, placeholders);
+
+  let signerFields: I130ExpediteLetterSpec["signer"];
+  const inputFiles: GeneratorInputFile[] = [];
+  let applied: { attorneyId: string; sha256: string } | null = null;
+  if (!signer) {
+    signerFields = { name: orPlaceholder(null, "[ATTORNEY NAME]"), signature: "blank" };
+  } else {
+    signerFields = {
+      name: signer.fullName,
+      ...(signer.title ? { title: signer.title } : {}),
+      signature: wetSignature ? "blank" : "conformed",
+    };
+    if (!wetSignature && signer.hasSignature) {
+      let signature;
+      try {
+        signature = await getSignerSignature(ctx.tenantId, signer.id);
+      } catch (err) {
+        return {
+          error:
+            `${err instanceof Error ? err.message : String(err)} To generate the letter without it, call generate_docx again with wet_signature true, ` +
+            "and flag in your report that the signature image must be re-uploaded.",
+        };
+      }
+      // Null: removed from the roster or its image removed since the run was queued.
+      if (signature) {
+        const fileName = signature.mediaType === "image/png" ? "signature.png" : "signature.jpg";
+        inputFiles.push({ name: fileName, bytes: signature.bytes });
+        signerFields = { ...signerFields, signature: "image", signature_image: fileName };
+        applied = { attorneyId: signer.id, sha256: signature.sha256 };
+      }
+    }
+  }
+
+  const spec = i130ExpediteLetterSpecSchema.safeParse({ ...letter, firm: firmFields, signer: signerFields });
+  if (!spec.success) return { error: `Could not complete the letter spec: ${spec.error.message}` };
+
+  const notes = [
+    `The app printed the letterhead of ${firmFields.name} and signed it for ${signerFields.name} with ${SIGNATURE_DESCRIPTIONS[signerFields.signature]}.`,
+  ];
+  if (placeholders.length > 0) {
+    notes.push(
+      `The firm identity is incomplete, so the letter carries ${placeholders.join(", ")}. ` +
+        "Flag in your report that the firm identity setup is incomplete and that these must be filled before the letter is sent."
+    );
+  }
+  const appliedSignature = applied;
+  return {
+    spec: spec.data,
+    inputFiles,
+    notes,
+    inTransaction: appliedSignature
+      ? (tx, documentId) =>
+          recordFirmSignatureApplied(tx, {
+            tenantId: ctx.tenantId,
+            attorneyId: appliedSignature.attorneyId,
+            documentId,
+            matterId: ctx.matterId,
+            sha256: appliedSignature.sha256,
+            requestedBy: ctx.requestedBy,
+            skillRunId: ctx.skillRunId,
+          })
+      : undefined,
   };
 }
 
 export const generateI130ExpediteDocxTool: SkillTool = createDocxGeneratorTool({
   toolName: "generate_docx",
   description:
-    "Generate the I-130 expedite letter as a .docx on firm letterhead from a JSON spec. Returns a document_id — call render_and_qa_docx with it to visually inspect the rendered pages before including it in your final report.",
-  specSchema: i130ExpediteLetterSpecSchema,
-  scriptPath: "i130-expedite-build/assets/make_expedite_letter.py",
+    "Generate the I-130 expedite letter as a .docx from a JSON spec of its content. " +
+    "The app prints the letterhead (firm name, address, licensure line, phone, fax, email) and the signature block (the signer's name and title, with their signature image when one is on file, otherwise a /s/ line) from the firm identity in the FIRM IDENTITY section; they are not part of the spec. " +
+    "The default signer signs unless you pass signer_attorney_id for another person on the roster whom the matter or the attorney's note names. " +
+    "Returns a document_id: call render_and_qa_docx with it to visually inspect the rendered pages before including it in your final report.",
+  specSchema: i130ExpediteLetterContentSchema,
+  templatePath: "i130-expedite/make_expedite_letter.py",
   outputFileName: "Expedite_Letter.docx",
+  completeSpec: completeI130LetterSpec,
 });
 
 /**
@@ -404,11 +681,28 @@ export const generateDocumentTool: SkillTool = {
     }
     const fileName = safeDocxFileName(parsed.data.file_name);
 
+    // The letterhead is the server's, never the model's (2.8): the spec
+    // schema has no letterhead field, so the parse dropped any the model sent.
+    let spec: Record<string, unknown> = parsed.data.spec;
+    const notes: string[] = [];
+    if (parsed.data.spec.firm_letterhead) {
+      const placeholders: string[] = [];
+      const letterhead = firmLetterheadFields(ctx.firmIdentity, placeholders);
+      spec = { ...spec, letterhead };
+      notes.push(`The app printed the letterhead of ${letterhead.name} from the firm identity.`);
+      if (placeholders.length > 0) {
+        notes.push(
+          `The firm identity is incomplete, so the letterhead carries ${placeholders.join(", ")}. ` +
+            "Flag in your report that the firm identity setup is incomplete and that these must be filled before the document is sent or filed."
+        );
+      }
+    }
+
     let result;
     try {
       result = await generateDocxWithPreview({
         scriptPath: GENERIC_DOCUMENT_SCRIPT,
-        spec: parsed.data.spec,
+        spec,
         outputFileName: fileName,
       });
     } catch (err) {
@@ -417,9 +711,11 @@ export const generateDocumentTool: SkillTool = {
 
     const documentId = await storeGeneratedDocx(ctx, result, fileName);
     return {
-      content:
-        `Generated document_id: ${documentId}, saved as "${fileName}" (${result.pageImagePaths.length} page(s)). ` +
+      content: [
+        `Generated document_id: ${documentId}, saved as "${fileName}" (${result.pageImagePaths.length} page(s)).`,
+        ...notes,
         "Call render_and_qa_docx with this document_id to check the pages before you finalize your report.",
+      ].join(" "),
     };
   },
 };
@@ -497,8 +793,8 @@ export const renderAndQaDocxTool: SkillTool = {
   definition: {
     name: "render_and_qa_docx",
     description:
-      "Render a Word document's pages as images so you can check layout before finalizing: caption and headings, pagination, spacing, tables, and that the signature block is not stranded on its own page. " +
-      "Takes a document_id returned by a generator tool earlier in this run, or the id of a Word document already on the matter. " +
+      "Render a document's pages as images so you can check layout before finalizing: caption and headings, pagination, spacing, tables, and that the signature block is not stranded on its own page. " +
+      "Takes a document_id returned earlier in this run by a generator, form or packet tool (a Word file, or a PDF such as a filled form), or the id of a Word document already on the matter. " +
       `Returns at most ${MAX_PAGES_PER_RENDER} pages per call; use first_page / last_page for the rest. Page images are limited per run, so render only the pages you need.`,
     input_schema: {
       type: "object",
@@ -589,9 +885,23 @@ export const renderAndQaDocxTool: SkillTool = {
  * TOOL_KEYS must have an implementation. One entry per line, alphabetical.
  */
 const TOOL_REGISTRY: Record<ToolKey, SkillTool> = {
+  build_fee_packet: buildFeePacketTool,
+  fetch_ecfr_section: fetchEcfrSectionTool,
   fetch_uscis_page: { definition: fetchUscisPageTool.definition, execute: executeFetchWithLogging },
+  fill_pdf_form_packet_build: fillPacketBuildPdfFormTool,
+  fill_pdf_form_vawa: fillVawaPdfFormTool,
+  fill_uscis_form_pdf_i90: fillUscisFormPdfTool,
   generate_document: generateDocumentTool,
+  generate_docx_eoir_pleadings: generateEoirWrittenPleadingsDocxTool,
   generate_docx_i130: generateI130ExpediteDocxTool,
+  list_pdf_form_fields_packet_build: listPacketBuildPdfFormFieldsTool,
+  list_pdf_form_fields_vawa: listVawaPdfFormFieldsTool,
+  load_companion_skill_packet_build: loadPacketBuildCompanionSkillTool,
+  load_qa_gate_skill_asylum_interview_prep: loadAsylumInterviewPrepReviewTool,
+  load_qa_gate_skill_i90_packet_review: loadI90PacketReviewTool,
+  load_qa_gate_skill_orthography_check: loadOrthographyCheckTool,
+  load_qa_gate_skill_vawa_packet_review: loadVawaPacketReviewTool,
+  make_corrected_copy_orthography: makeCorrectedCopyTool,
   render_and_qa_docx: renderAndQaDocxTool,
 };
 

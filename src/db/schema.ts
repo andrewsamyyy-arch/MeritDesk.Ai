@@ -6,6 +6,7 @@ import {
   timestamp,
   jsonb,
   integer,
+  boolean,
   uniqueIndex,
   index,
 } from "drizzle-orm/pg-core";
@@ -59,6 +60,8 @@ export const skillRunStatusEnum = pgEnum("skill_run_status", [
   "completed",
   "failed",
 ]);
+
+export const firmAttorneyRoleEnum = pgEnum("firm_attorney_role", ["attorney", "accredited_representative"]);
 
 // ---------------------------------------------------------------------------
 // Tenant / Membership
@@ -117,6 +120,75 @@ export const practiceProfileVersions = pgTable("practice_profile_versions", {
   // application logic (partial unique index on status='active' is added in
   // the RLS/constraints migration since Drizzle's pgEnum comparisons in
   // partial index predicates require raw SQL).
+}));
+
+// ---------------------------------------------------------------------------
+// Firm identity: the letterhead and the attorney/representative roster that
+// skill runs and document generators use in place of the firm the skills
+// were written for (src/lib/firm-identity/service.ts). Kept out of the
+// practice profile on purpose: roster rows need stable ids (a generator
+// names its signer by id, a signature belongs to one row), signature
+// storage keys must never reach a rendered prompt, and contact details
+// change on their own schedule, without the profile's propose/confirm cycle.
+// ---------------------------------------------------------------------------
+
+export const firmIdentities = pgTable("firm_identities", {
+  id: uuid("id").primaryKey().defaultRandom(),
+  tenantId: uuid("tenant_id").notNull().references(() => tenants.id, { onDelete: "cascade" }),
+  legalName: text("legal_name").notNull(),
+  // Street, suite, city/state/ZIP, one entry per letterhead line.
+  addressLines: jsonb("address_lines").$type<string[]>().notNull().default(sql`'[]'::jsonb`),
+  phone: text("phone"),
+  fax: text("fax"),
+  email: text("email"),
+  website: text("website"),
+  // Optional line some letterheads print under the address (e.g. where the
+  // firm's attorneys are licensed), exactly as the firm prints it.
+  licensureLine: text("licensure_line"),
+  updatedBy: text("updated_by").notNull(), // Clerk user id
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+}, (t) => ({
+  // One identity per tenant.
+  tenantIdx: uniqueIndex("firm_identities_tenant_idx").on(t.tenantId),
+}));
+
+export const firmAttorneys = pgTable("firm_attorneys", {
+  id: uuid("id").primaryKey().defaultRandom(),
+  tenantId: uuid("tenant_id").notNull().references(() => tenants.id, { onDelete: "cascade" }),
+  fullName: text("full_name").notNull(),
+  title: text("title"),
+  role: firmAttorneyRoleEnum("role").notNull().default("attorney"),
+  barState: text("bar_state"),
+  barNumber: text("bar_number"),
+  eoirId: text("eoir_id"),
+  email: text("email"),
+  isDefaultSigner: boolean("is_default_signer").notNull().default(false),
+  // The signature image (PNG or JPEG), stored by the server under
+  // tenants/<tenant>/firm-signatures/ after image-only validation and
+  // re-serialization (src/lib/firm-identity/signature-image.ts). Never
+  // served to the browser except as a short-lived preview URL for
+  // owner_admin/attorney users; generators read it with getSignerSignature.
+  // All null when no signature is on file.
+  signatureS3Bucket: text("signature_s3_bucket"),
+  signatureS3Key: text("signature_s3_key"),
+  signatureS3VersionId: text("signature_s3_version_id"),
+  signatureMediaType: text("signature_media_type"), // image/png | image/jpeg
+  signatureSizeBytes: integer("signature_size_bytes"),
+  // sha256 (hex) of the stored bytes; every read is checked against it.
+  signatureSha256: text("signature_sha256"),
+  signatureWidthPx: integer("signature_width_px"),
+  signatureHeightPx: integer("signature_height_px"),
+  signatureUploadedBy: text("signature_uploaded_by"), // Clerk user id
+  signatureUploadedAt: timestamp("signature_uploaded_at", { withTimezone: true }),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+}, (t) => ({
+  tenantIdx: index("firm_attorneys_tenant_idx").on(t.tenantId),
+  // At most one default signer per tenant.
+  oneDefaultSignerIdx: uniqueIndex("firm_attorneys_one_default_signer_idx")
+    .on(t.tenantId)
+    .where(sql`"is_default_signer" = true`),
 }));
 
 // ---------------------------------------------------------------------------
@@ -302,6 +374,7 @@ export const auditLogs = pgTable("audit_logs", {
 export const tenantsRelations = relations(tenants, ({ many }) => ({
   memberships: many(memberships),
   practiceProfileVersions: many(practiceProfileVersions),
+  firmAttorneys: many(firmAttorneys),
   clients: many(clients),
   matters: many(matters),
   documents: many(documents),

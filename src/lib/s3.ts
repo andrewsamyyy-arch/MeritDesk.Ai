@@ -1,4 +1,5 @@
 import "server-only";
+import crypto from "node:crypto";
 import { S3Client, PutObjectCommand, GetObjectCommand } from "@aws-sdk/client-s3";
 import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
 
@@ -132,6 +133,61 @@ export async function getDownloadUrl(params: { bucket: string; key: string; vers
     VersionId: params.versionId ?? undefined,
   });
   return getSignedUrl(s3Client(), command, { expiresIn: DOWNLOAD_URL_EXPIRES_SECONDS });
+}
+
+/**
+ * Stores an attorney's signature image, already validated and re-serialized
+ * by sanitizeSignatureImage (src/lib/firm-identity/signature-image.ts).
+ * Signatures live in their own key namespace under the tenant,
+ * tenants/<tenant>/firm-signatures/<attorney>/<upload>.<ext>, apart from
+ * matter documents, and every upload gets a fresh key, so a stored signature
+ * is never overwritten in place. Only the server writes here (there is no
+ * presigned PUT for signatures). Returns the version id to pin reads to.
+ */
+export async function putFirmSignature(params: {
+  tenantId: string;
+  attorneyId: string;
+  mediaType: "image/png" | "image/jpeg";
+  body: Buffer;
+}): Promise<{ key: string; bucket: string; versionId: string | null }> {
+  const bucket = documentsBucket();
+  const extension = params.mediaType === "image/png" ? "png" : "jpg";
+  const key = `tenants/${params.tenantId}/firm-signatures/${params.attorneyId}/${crypto.randomUUID()}.${extension}`;
+  const res = await s3Client().send(
+    new PutObjectCommand({
+      Bucket: bucket,
+      Key: key,
+      Body: params.body,
+      ContentType: params.mediaType,
+      ServerSideEncryption: "aws:kms",
+    })
+  );
+  return { key, bucket, versionId: pinnableVersionId(res.VersionId) };
+}
+
+/** Lifetime of a signature preview URL (recorded on each firm_signature.preview audit entry). */
+export const SIGNATURE_PREVIEW_URL_EXPIRES_SECONDS = 60;
+
+/**
+ * A short-lived presigned GET for previewing a signature image in the Firm
+ * page, pinned to the stored version. The response headers are fixed by the
+ * signature itself: the validated image type, shown inline, never cached.
+ */
+export async function getFirmSignaturePreviewUrl(params: {
+  bucket: string;
+  key: string;
+  versionId: string | null;
+  mediaType: "image/png" | "image/jpeg";
+}): Promise<string> {
+  const command = new GetObjectCommand({
+    Bucket: params.bucket,
+    Key: params.key,
+    VersionId: params.versionId ?? undefined,
+    ResponseContentType: params.mediaType,
+    ResponseContentDisposition: "inline",
+    ResponseCacheControl: "no-store, private",
+  });
+  return getSignedUrl(s3Client(), command, { expiresIn: SIGNATURE_PREVIEW_URL_EXPIRES_SECONDS });
 }
 
 /**

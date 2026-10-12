@@ -1,7 +1,7 @@
 import "server-only";
 import crypto from "node:crypto";
 import { and, desc, eq, sql } from "drizzle-orm";
-import { withTenantContext } from "@/db/client";
+import { withTenantContext, type db } from "@/db/client";
 import { documents, documentTypeEnum, matters } from "@/db/schema";
 import { getUploadUrl, getDownloadUrl, putGeneratedDocument, DOWNLOAD_URL_EXPIRES_SECONDS } from "@/lib/s3";
 import { AUDIT_ACTIONS, recordAuditEvent } from "@/lib/audit/service";
@@ -189,6 +189,10 @@ export async function requestDocumentIngest(tenantId: string, documentId: string
  * pending-scan state and writes the row and the S3 object together. The
  * ingest job is still queued, for text extraction only (it does not scan a
  * document that is already clean), so later skill runs can read it.
+ *
+ * `inTransaction` runs in the transaction that inserts the row, with the new
+ * document's id: for audit entries that belong with it (a generator that
+ * embedded an attorney's signature records firm_signature.applied there).
  */
 export async function createGeneratedDocument(params: {
   tenantId: string;
@@ -198,6 +202,7 @@ export async function createGeneratedDocument(params: {
   body: Buffer;
   uploadedBy: string;
   type: (typeof documentTypeEnum.enumValues)[number];
+  inTransaction?: (tx: typeof db, documentId: string) => Promise<void>;
 }) {
   const documentId = crypto.randomUUID();
   const { key, bucket, versionId } = await putGeneratedDocument({
@@ -227,6 +232,7 @@ export async function createGeneratedDocument(params: {
         malwareScanStatus: "clean",
       })
       .returning();
+    await params.inTransaction?.(tx, inserted.id);
     return inserted;
   });
 

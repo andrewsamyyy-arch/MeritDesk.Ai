@@ -25,6 +25,14 @@ export const EDITOR_ROLES: readonly MembershipRole[] = ["owner_admin", "attorney
  */
 export const PROFILE_CONFIRM_ROLES: readonly MembershipRole[] = ["owner_admin", "attorney"];
 
+/**
+ * Roles that may edit the firm identity: letterhead details, the attorney
+ * roster and its signature images (and see a signature's preview). What is
+ * stored there goes onto every document the app generates for the firm, under
+ * an attorney's name and signature, so it is limited like profile confirmation.
+ */
+export const FIRM_IDENTITY_EDIT_ROLES: readonly MembershipRole[] = ["owner_admin", "attorney"];
+
 /** Thrown by requireRole; its message is safe to show to the user. */
 export class ForbiddenRoleError extends Error {
   constructor(message: string) {

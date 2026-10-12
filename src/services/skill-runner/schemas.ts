@@ -10,8 +10,10 @@ export { claimEvaluationOutputSchema, type ClaimEvaluationOutput } from "./skill
 export { packetReviewOutputSchema, type PacketReviewOutput } from "./skills/packet-review";
 export {
   i130ExpediteBuildOutputSchema,
+  i130ExpediteLetterContentSchema,
   i130ExpediteLetterSpecSchema,
   type I130ExpediteBuildOutput,
+  type I130ExpediteLetterContent,
   type I130ExpediteLetterSpec,
 } from "./skills/i130-expedite-build";
 export { aosPacketReviewOutputSchema, type AosPacketReviewOutput } from "./skills/aos-packet-review";

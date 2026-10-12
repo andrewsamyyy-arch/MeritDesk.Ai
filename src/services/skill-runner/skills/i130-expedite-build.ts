@@ -1,15 +1,19 @@
 import { z } from "zod";
 import { defineSkill } from "./types";
 
-// Matches the JSON shape skills-content/i130-expedite-build/assets/make_expedite_letter.py
-// expects on stdin (its spec.json). This is the input_schema for the
-// generate_docx tool (tool key generate_docx_i130 in tools.ts), not a
-// submit_report schema; it lives here so the skill's generator contract
-// and its report schema stay in one file.
-export const i130ExpediteLetterSpecSchema = z.object({
+// The generate_docx tool (tool key generate_docx_i130 in tools.ts) runs the
+// multi-tenant copy of the firm's letter script,
+// src/services/docx-generator/templates/i130-expedite/make_expedite_letter.py.
+// These schemas live here so the skill's generator contract and its report
+// schema stay in one file; neither is a submit_report schema.
+
+// What the model writes: the letter's content, and optionally which roster
+// entry signs. This is the tool's input_schema. Letterhead and signer details
+// are deliberately absent: the server fills them from the firm identity, so
+// the model cannot put another firm's letterhead or another person's name or
+// signature on a letter (unknown keys are stripped by the parse).
+export const i130ExpediteLetterContentSchema = z.object({
   letter_date: z.string(),
-  fax: z.string().optional(),
-  email: z.string().optional(),
   body_alignment: z.enum(["justify", "left"]).optional(),
   recipient: z.array(z.string()),
   re_heading: z.string(),
@@ -19,9 +23,48 @@ export const i130ExpediteLetterSpecSchema = z.object({
   exhibits: z.array(z.string()).optional(),
   body_after_exhibits: z.array(z.string()).optional(),
   closing: z.string().optional(),
-  signer: z.string().optional(),
   enclosures: z.array(z.string()).optional(),
+  signer_attorney_id: z
+    .string()
+    .optional()
+    .describe(
+      "id of the roster entry (FIRM IDENTITY section) who signs, when the matter or the attorney's note names someone other than the default signer; omit to use the default signer"
+    ),
+  wet_signature: z
+    .boolean()
+    .optional()
+    .describe(
+      "true leaves blank space for a handwritten signature instead of the signer's signature image or /s/ line; only when the attorney's note asks for a wet signature"
+    ),
 });
+export type I130ExpediteLetterContent = z.infer<typeof i130ExpediteLetterContentSchema>;
+
+// What the server adds from the tenant's firm identity: the letterhead and
+// the signature block. signer.signature: "image" (signature_image, a bare
+// file name the server writes next to the spec), "conformed" ("/s/ name"
+// when no image is on file), or "blank" (space for a wet signature).
+export const i130ExpediteLetterFirmFieldsSchema = z.object({
+  firm: z.object({
+    name: z.string().min(1),
+    address_lines: z.array(z.string().min(1)).min(1),
+    licensure_line: z.string().optional(),
+    phone: z.string().min(1),
+    fax: z.string().optional(),
+    email: z.string().min(1),
+    website: z.string().optional(),
+  }),
+  signer: z.object({
+    name: z.string().min(1),
+    title: z.string().optional(),
+    signature: z.enum(["image", "conformed", "blank"]),
+    signature_image: z.string().optional(),
+  }),
+});
+
+// The complete spec.json the script reads: the content plus the firm fields.
+export const i130ExpediteLetterSpecSchema = i130ExpediteLetterContentSchema
+  .omit({ signer_attorney_id: true, wet_signature: true })
+  .extend(i130ExpediteLetterFirmFieldsSchema.shape);
 export type I130ExpediteLetterSpec = z.infer<typeof i130ExpediteLetterSpecSchema>;
 
 // Mirrors skills-content/i130-expedite-build/SKILL.md "SECTION 7. DELIVERABLES",

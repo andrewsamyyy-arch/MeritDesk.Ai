@@ -36,7 +36,8 @@ are enough to develop against; costs only show up as you get real usage.
    paralegal may create matters, clients and parties, upload and rescan
    documents, run and retry skills, and draft the practice profile; only
    owner/admin and attorney may confirm a practice profile version (it
-   becomes part of every later skill run's prompt). `read_only` may open
+   becomes part of every later skill run's prompt) and edit the firm
+   identity on the Firm page (letterhead, attorney roster, signature images). `read_only` may open
    pages and download clean documents, nothing else. Any other Clerk role,
    including Clerk's default `org:member`, is stored as `read_only`, so give
    new members one of the four roles above.
@@ -125,7 +126,13 @@ Then:
 3. Go to **Practice Profile** and run through the setup — every skill run
    reads this profile first, so nothing meaningful will work until it's
    filled in.
-4. Create a matter, add a client as a party, and run **claim-evaluation**,
+4. Go to **Firm** and enter the firm's letterhead details and its attorneys
+   and accredited representatives (mark the default signer, and upload
+   signature images if documents should carry them). Skill runs use these
+   in place of the firm the skills were written for; until they are set,
+   runs write placeholders such as [FIRM NAME] and flag the gap (see
+   "Firm identity" below).
+5. Create a matter, add a client as a party, and run **claim-evaluation**,
    **packet-review**, **AOS packet review**, or **VAWA packet review** from
    the matter page. For **I-130 expedite build**, also fill in the optional
    case note (I-797C receipt details, the urgency, in your own words) — the
@@ -227,6 +234,11 @@ the change it records, through `recordAuditEvent` in
 | `skill_run.completed` | the worker records a run's report | `system:skill-run-worker` |
 | `skill_run.failed` | a run is marked failed (`after.reason`: `run_error`, `enqueue_failed`, `stuck_running`, `worker_stopped`, `never_started`, `worker_shutdown`) | `system:skill-run-worker`, `system:skill-run-queue`, `system:stuck-run-sweeper` or `system:worker-shutdown` |
 | `practice_profile.confirm` | a practice profile version is confirmed and becomes active (value kept from before this list) | the confirming user |
+| `firm_identity.update` | the firm's letterhead details are created or changed (`after.changedFields` names the fields) | the user |
+| `firm_attorney.create` / `.update` / `.delete` | a roster entry is added, changed (including becoming or ceasing to be the default signer) or removed | the user |
+| `firm_signature.upload` / `.remove` | a signature image is stored (with its sha256, type, size and dimensions) or removed | the user |
+| `firm_signature.preview` | a 60-second preview URL for a signature image is issued | the user |
+| `firm_signature.applied` | a generator embeds a signature image in a generated document (`after.documentId`, `after.skillRunId`) | `system:skill-run-worker` |
 
 Every row has the tenant, the actor (a Clerk user id, or a `system:` id for
 what the app does itself, with the user the run was for in
@@ -400,6 +412,44 @@ another zip renamed `.docx`. The report names the document by id,
 and the runner rejects a report that names a document the run did not
 generate. Each generation saves a new document, so superseded drafts from
 the same run stay in the documents list.
+
+### Firm identity
+
+The firm's skills were written for one firm and name it, its attorney and
+its contact details. Each tenant enters its own on the **Firm** page
+(`/firm`): letterhead details (legal name, address lines, phone, fax, email,
+website, an optional licensure line) and a roster of attorneys and
+accredited representatives (name, title, role, bar state and number, EOIR
+ID, email, default signer), each with an optional signature image. Only
+owner/admin and attorney users can change any of it, and every change is
+audited (see "Audit log").
+
+- **Skill runs.** A run stores the firm identity it was queued with in
+  `skill_runs.input_snapshot.firmIdentity`, and its system prompt ends with
+  a FIRM IDENTITY section telling the model to use this firm and its default
+  signer (or the roster member the case note names) wherever the skill text
+  names the original firm, its attorney or its contact details. Missing
+  details become bracketed placeholders such as [FIRM NAME], and the report
+  flags that firm identity setup is incomplete.
+- **Generated letters.** The I-130 expedite letter's letterhead and signature
+  block are filled in by the app from the firm identity, never by the model
+  (`src/services/docx-generator/templates/i130-expedite/`, an adapted copy of
+  the skill's script): the signer's signature image when one is on file,
+  otherwise a `/s/` line, or blank space when the case note asks for a wet
+  signature. Each use of a signature image is audited as
+  `firm_signature.applied`.
+- **Signature images** are PNG or JPEG up to 512 KB and 2400 x 1200 px,
+  uploaded through the app (not straight to S3), checked from their content,
+  and stored re-encoded without metadata under
+  `tenants/<tenant>/firm-signatures/` in the documents bucket. They take this
+  stricter image-only validation instead of the ClamAV scan (the reasons are
+  in `src/lib/firm-identity/signature-image.ts`), so they work without the
+  worker. The browser sees one only as a 60-second preview, and only for
+  owner/admin and attorney users. Removing a signature or a roster entry
+  removes the app's reference to the image; the object itself stays in S3,
+  because the app's IAM user has no delete permission. Add an S3 lifecycle
+  rule (or `s3:DeleteObject` and a cleanup step) if removed images must be
+  purged.
 
 ### Web research and the verification log
 

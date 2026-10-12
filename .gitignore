@@ -44,3 +44,10 @@ next-env.d.ts
 # A real attorney's handwritten signature ships only inside the firm's Claude
 # plugin (asylum-fee-proof-packet/assets/). It must never enter this repo.
 skills-content/**/signature.*
+
+# Attorney signature images live only in S3 (tenants/<tenant>/firm-signatures/,
+# uploaded on the Firm page). Never commit one anywhere in this repo.
+**/signature.png
+**/signature.jpg
+**/signature.jpeg
+**/signatures/

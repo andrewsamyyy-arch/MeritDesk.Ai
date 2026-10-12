@@ -29,6 +29,13 @@
       "when": 1791630997981,
       "tag": "0003_document_version_pin_and_skill_references",
       "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "7",
+      "when": 1791644103533,
+      "tag": "0004_firm_identity",
+      "breakpoints": true
     }
   ]
 }

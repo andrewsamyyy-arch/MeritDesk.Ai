@@ -7,14 +7,16 @@ const NAV_LINKS = [
   ["/matters", "Matters"],
   ["/clients", "Clients"],
   ["/practice-profile", "Practice Profile"],
+  ["/firm", "Firm"],
 ] as const;
 
 export default async function AppLayout({ children }: { children: React.ReactNode }) {
   let tenantResolved = true;
   let resolutionError: string | null = null;
+  let firmName: string | null = null;
 
   try {
-    await getCurrentTenant();
+    firmName = (await getCurrentTenant()).tenant.name;
   } catch (err) {
     tenantResolved = false;
     resolutionError = err instanceof Error ? err.message : "Unknown error resolving tenant";
@@ -27,7 +29,10 @@ export default async function AppLayout({ children }: { children: React.ReactNod
     <div className="flex min-h-full flex-1 flex-col">
       <header className="flex items-center justify-between border-b border-black/10 px-6 py-3 dark:border-white/10">
         <div className="flex items-center gap-6">
-          <span className="font-semibold">Nisreen Mousa Law — Practice Platform</span>
+          <span className="font-semibold">
+            Practice Platform
+            {firmName && <span className="ml-2 font-normal text-black/60 dark:text-white/60">{firmName}</span>}
+          </span>
           {tenantResolved && (
             <nav className="flex items-center gap-4 text-sm text-black/70 dark:text-white/70">
               {NAV_LINKS.map(([href, label]) => (

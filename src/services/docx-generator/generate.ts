@@ -28,43 +28,65 @@ export type DocxGenerationResult = {
 };
 
 /**
- * The generic, firm-neutral builder behind the generate_document tool (see
- * templates/make_document.py and src/services/skill-runner/document-spec.ts).
- * Resolved from the working directory, like skills-content/: the worker runs
- * from the repo root (/app in Dockerfile.worker, which copies src/).
+ * The app's own generator scripts: the generic builder below, and adapted
+ * copies of firm scripts that had to change for multi-tenancy (e.g.
+ * i130-expedite/make_expedite_letter.py, whose letterhead and signer come
+ * from the spec). Resolved from the working directory, like skills-content/:
+ * the worker runs from the repo root (/app in Dockerfile.worker, which copies src/).
  */
-export const GENERIC_DOCUMENT_SCRIPT = path.join(
-  process.cwd(),
-  "src",
-  "services",
-  "docx-generator",
-  "templates",
-  "make_document.py"
-);
+export const DOCX_TEMPLATES_DIR = path.join(process.cwd(), "src", "services", "docx-generator", "templates");
 
 /**
- * Runs a skill's bundled Python generator script (e.g.
- * skills-content/i130-expedite-build/assets/make_expedite_letter.py)
- * against a JSON spec, in a fresh temp directory. The script itself
- * enforces the ASCII gate and required-field checks — we don't duplicate
- * that validation here, we just surface its stderr on failure.
+ * The generic, firm-neutral builder behind the generate_document tool (see
+ * templates/make_document.py and src/services/skill-runner/document-spec.ts).
+ */
+export const GENERIC_DOCUMENT_SCRIPT = path.join(DOCX_TEMPLATES_DIR, "make_document.py");
+
+/**
+ * A file the generator reads next to its spec.json (a signature image). The
+ * name must be a plain file name; the spec refers to it by that name.
+ */
+export type GeneratorInputFile = { name: string; bytes: Buffer };
+
+const INPUT_FILE_NAME = /^[A-Za-z0-9_-][A-Za-z0-9_.-]{0,99}$/;
+
+/**
+ * Runs a Python generator script (a skill's bundled script under
+ * skills-content/, or one of the app's templates under DOCX_TEMPLATES_DIR)
+ * against a JSON spec, in a fresh temp directory, with any inputFiles
+ * written next to spec.json. The script itself enforces the ASCII gate and
+ * required-field checks; we don't duplicate that validation here, we just
+ * surface its stderr on failure.
  */
 export async function runPythonDocxGenerator(params: {
   scriptPath: string;
   spec: Record<string, unknown>;
   outputFileName: string;
+  inputFiles?: GeneratorInputFile[];
 }): Promise<{ workDir: string; docxPath: string }> {
+  for (const file of params.inputFiles ?? []) {
+    if (!INPUT_FILE_NAME.test(file.name) || file.name === "spec.json" || file.name === params.outputFileName) {
+      throw new Error(`Generator input file name not allowed: ${file.name}`);
+    }
+  }
   const workDir = await fs.mkdtemp(path.join(os.tmpdir(), "docxgen-"));
   const specPath = path.join(workDir, "spec.json");
   const docxPath = path.join(workDir, params.outputFileName);
 
-  await fs.writeFile(specPath, JSON.stringify(params.spec, null, 2), "utf-8");
-
   try {
+    await fs.writeFile(specPath, JSON.stringify(params.spec, null, 2), "utf-8");
+    for (const file of params.inputFiles ?? []) {
+      await fs.writeFile(path.join(workDir, file.name), file.bytes);
+    }
     await execUntrusted("python3", [params.scriptPath, specPath, docxPath], { workDir, timeoutMs: 60_000 });
   } catch (err) {
     await cleanupWorkDir(workDir);
     throw new Error(`Python docx generator failed: ${describeExecError(err)}`);
+  }
+  // The work directory lives on for the run (render_and_qa_docx reads its
+  // page images); input files such as a signature image are not kept there.
+  for (const file of params.inputFiles ?? []) {
+    await fs.rm(path.join(workDir, file.name), { force: true });
   }
 
   return { workDir, docxPath };
@@ -178,6 +200,7 @@ export async function generateDocxWithPreview(params: {
   scriptPath: string;
   spec: Record<string, unknown>;
   outputFileName: string;
+  inputFiles?: GeneratorInputFile[];
 }): Promise<DocxGenerationResult> {
   const { workDir, docxPath } = await runPythonDocxGenerator(params);
   try {

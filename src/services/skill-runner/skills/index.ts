@@ -8,16 +8,58 @@ import type { AnySkillModule } from "./types";
 // runner's schema/tool/escalation lookups, the seed script, the matter-page
 // catalog) is derived from this array. See docs/ADDING_A_SKILL.md.
 import { aosPacketReview } from "./aos-packet-review";
+import { asylumFeeProofPacket } from "./asylum-fee-proof-packet";
+import { asylumInterviewPrepBuild } from "./asylum-interview-prep-build";
+import { asylumInterviewPrepReview } from "./asylum-interview-prep-review";
+import { asylumMeritsBrief } from "./asylum-merits-brief";
+import { benchMemo } from "./bench-memo";
+import { briefDraft } from "./brief-draft";
 import { claimEvaluation } from "./claim-evaluation";
+import { closingStatement } from "./closing-statement";
+import { countryConditionsResearch } from "./country-conditions-research";
+import { declarationDraft } from "./declaration-draft";
+import { declarationDraftConcise } from "./declaration-draft-concise";
+import { directExam } from "./direct-exam";
+import { eoirFilingCompliance } from "./eoir-filing-compliance";
+import { eoirMotionSelfReview } from "./eoir-motion-self-review";
+import { eoirWrittenPleadings } from "./eoir-written-pleadings";
+import { evidenceOrganizer } from "./evidence-organizer";
 import { i130ExpediteBuild } from "./i130-expedite-build";
+import { i90PacketBuild } from "./i90-packet-build";
+import { i90PacketReview } from "./i90-packet-review";
+import { legalArgumentResearch } from "./legal-argument-research";
+import { orthographyCheck } from "./orthography-check";
+import { packetBuild } from "./packet-build";
 import { packetReview } from "./packet-review";
+import { vawaPacketBuild } from "./vawa-packet-build";
 import { vawaPacketReview } from "./vawa-packet-review";
 
 export const SKILL_MODULES = [
   aosPacketReview,
+  asylumFeeProofPacket,
+  asylumInterviewPrepBuild,
+  asylumInterviewPrepReview,
+  asylumMeritsBrief,
+  benchMemo,
+  briefDraft,
   claimEvaluation,
+  closingStatement,
+  countryConditionsResearch,
+  declarationDraft,
+  declarationDraftConcise,
+  directExam,
+  eoirFilingCompliance,
+  eoirMotionSelfReview,
+  eoirWrittenPleadings,
+  evidenceOrganizer,
   i130ExpediteBuild,
+  i90PacketBuild,
+  i90PacketReview,
+  legalArgumentResearch,
+  orthographyCheck,
+  packetBuild,
   packetReview,
+  vawaPacketBuild,
   vawaPacketReview,
 ] as const;
 

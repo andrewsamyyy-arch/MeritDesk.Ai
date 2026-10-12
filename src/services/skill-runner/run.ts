@@ -5,6 +5,8 @@ import { withTenantContext } from "@/db/client";
 import { skillDefinitions, skillRuns, matters, documents, practiceProfileVersions } from "@/db/schema";
 import { AUDIT_ACTIONS, SYSTEM_ACTORS, recordAuditEvent } from "@/lib/audit/service";
 import { failUnfinishedSkillRun } from "@/lib/skill-runs/service";
+import { loadFirmIdentitySnapshot } from "@/lib/firm-identity/service";
+import type { FirmIdentitySnapshot } from "@/lib/firm-identity/schema";
 import { getSkillModule, isSupportedSkillName, type AnySkillModule, type SupportedSkillName } from "./skills";
 import { computeSkillContentHash, loadBundledReferences, type ReferenceFile } from "./skill-content";
 import { toJsonSchemaObject } from "./json-schema";
@@ -224,6 +226,10 @@ export async function enqueueSkillRun(params: {
       .where(and(eq(practiceProfileVersions.tenantId, tenantId), eq(practiceProfileVersions.status, "active")))
       .limit(1);
 
+    // The firm identity is not versioned, so the run keeps the copy it was
+    // queued with: the prompt and any letterhead it generates use exactly this.
+    const firmIdentity = await loadFirmIdentitySnapshot(tx, tenantId);
+
     const [run] = await tx
       .insert(skillRuns)
       .values({
@@ -237,6 +243,7 @@ export async function enqueueSkillRun(params: {
           practiceProfileVersionId: activeProfile?.id ?? null,
           documentIds: matterDocuments.map((d) => ({ id: d.id, version: d.version })),
           attorneyNote: attorneyNote ?? null,
+          firmIdentity,
           ...(retryOfRunId ? { retryOfRunId } : {}),
         },
         requestedBy,
@@ -389,8 +396,12 @@ export async function processSkillRun(skillRunId: string, tenantId: string): Pro
 
   // Filled in by executeSkillLoop as it goes; recorded whether the run completes or fails.
   const audit: RunAudit = { documentInput: null, modelRun: null, verificationLog: [] };
+  // A run queued before firm identities existed has none in its snapshot; it
+  // gets the current one, recorded with its outcome.
+  let lateFirmIdentity: FirmIdentitySnapshot | null = null;
   const snapshotWithAudit = () => ({
     ...(run.inputSnapshot as Record<string, unknown>),
+    ...(lateFirmIdentity ? { firmIdentity: lateFirmIdentity } : {}),
     // The skill version pins the prompt (SKILL.md and references). The code
     // around it (generator scripts and their assets, output schemas, tools)
     // is whatever the worker image holds, so record which image ran: Fly
@@ -424,6 +435,7 @@ export async function processSkillRun(skillRunId: string, tenantId: string): Pro
       const inputSnapshot = run.inputSnapshot as {
         practiceProfileVersionId: string | null;
         attorneyNote?: string | null;
+        firmIdentity?: unknown;
       };
       let practiceProfileMarkdown: string | null = null;
       if (inputSnapshot.practiceProfileVersionId) {
@@ -439,7 +451,18 @@ export async function processSkillRun(skillRunId: string, tenantId: string): Pro
           .limit(1);
         practiceProfileMarkdown = profile?.renderedMarkdown ?? null;
       }
-      return { skillDef, matter, matterDocuments, practiceProfileMarkdown, attorneyNote: inputSnapshot.attorneyNote };
+      let firmIdentity = readFirmIdentitySnapshot(inputSnapshot.firmIdentity);
+      if (firmIdentity === undefined) {
+        firmIdentity = lateFirmIdentity = await loadFirmIdentitySnapshot(tx, tenantId);
+      }
+      return {
+        skillDef,
+        matter,
+        matterDocuments,
+        practiceProfileMarkdown,
+        firmIdentity,
+        attorneyNote: inputSnapshot.attorneyNote,
+      };
     });
 
     const { output } = await executeSkillLoop({
@@ -451,6 +474,8 @@ export async function processSkillRun(skillRunId: string, tenantId: string): Pro
       referenceFiles: readStoredReferenceFiles(inputs.skillDef.referenceFiles),
       contentHash: inputs.skillDef.contentHash,
       practiceProfileMarkdown: inputs.practiceProfileMarkdown,
+      firmIdentity: inputs.firmIdentity,
+      skillRunId: run.id,
       matter: inputs.matter,
       matterDocuments: inputs.matterDocuments,
       attorneyNote: inputs.attorneyNote ?? undefined,
@@ -748,6 +773,20 @@ async function referencesForRun(params: {
   return onDisk;
 }
 
+/**
+ * input_snapshot.firmIdentity as stored: the snapshot, null (a stored null),
+ * or undefined for a run queued before firm identities existed.
+ */
+function readFirmIdentitySnapshot(value: unknown): FirmIdentitySnapshot | null | undefined {
+  if (value === undefined) return undefined;
+  if (value === null) return null;
+  const candidate = value as Partial<FirmIdentitySnapshot>;
+  if (typeof value !== "object" || !Array.isArray(candidate.attorneys) || !("firm" in candidate)) {
+    throw new Error("This run's stored firm identity is malformed; use Retry to queue it again with the current one.");
+  }
+  return value as FirmIdentitySnapshot;
+}
+
 /** skill_definitions.reference_files as stored (jsonb), or null when absent or malformed. */
 function readStoredReferenceFiles(value: unknown): ReferenceFile[] | null {
   if (!Array.isArray(value)) return null;
@@ -769,9 +808,9 @@ export type SkillLoopDeps = {
 
 /**
  * The agentic loop for one run: system prompt (SKILL.md + references +
- * runtime notes + practice profile), the matter documents, the skill's
- * client tools, its server tools, and a submit_report tool whose schema is
- * the skill's output schema. Returns the validated report.
+ * runtime notes + practice profile + firm identity), the matter documents,
+ * the skill's client tools, its server tools, and a submit_report tool whose
+ * schema is the skill's output schema. Returns the validated report.
  *
  * submit_report is the only way a run completes. Opus 5.5 does not accept a
  * forced tool_choice, so the loop forces it the other way: a turn that ends
@@ -802,6 +841,14 @@ export async function executeSkillLoop(
     /** skill_definitions.content_hash of the version this run is pinned to. */
     contentHash: string;
     practiceProfileMarkdown: string | null;
+    /**
+     * The firm identity the run was queued with (input_snapshot.firmIdentity):
+     * rendered into the system prompt, and the source generator tools fill
+     * letterhead and signer fields from. Null renders the "not set up" text.
+     */
+    firmIdentity: FirmIdentitySnapshot | null;
+    /** The skill_runs row, for audit entries tools write; absent in tests. */
+    skillRunId?: string;
     matter: typeof matters.$inferSelect;
     matterDocuments: (typeof documents.$inferSelect)[];
     attorneyNote?: string;
@@ -858,7 +905,13 @@ export async function executeSkillLoop(
   const system: Anthropic.Beta.BetaTextBlockParam[] = [
     {
       type: "text",
-      text: buildSystemPrompt(params.skillMarkdown, params.practiceProfileMarkdown, referenceFiles, runtimeNotes),
+      text: buildSystemPrompt({
+        skillMarkdown: params.skillMarkdown,
+        practiceProfileMarkdown: params.practiceProfileMarkdown,
+        referenceFiles,
+        runtimeNotes,
+        firmIdentity: params.firmIdentity,
+      }),
       cache_control: cacheControl,
     },
   ];
@@ -867,6 +920,8 @@ export async function executeSkillLoop(
     tenantId: params.tenantId,
     matterId: params.matterId,
     requestedBy: params.requestedBy,
+    skillRunId: params.skillRunId ?? null,
+    firmIdentity: params.firmIdentity,
     verificationLog: params.audit.verificationLog,
     generatedDocuments: new Map(),
     toolImages: { budget: 0, used: 0 },

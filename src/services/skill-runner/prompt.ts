@@ -1,33 +1,143 @@
 import type { matters } from "@/db/schema";
+import {
+  defaultSigner,
+  missingFirmIdentityFields,
+  type FirmIdentitySnapshot,
+  type FirmIdentitySnapshotAttorney,
+} from "@/lib/firm-identity/schema";
 import type { DocumentInventoryEntry } from "./document-input";
 
 /**
  * System prompt = the skill's own SKILL.md content, verbatim, plus the
- * tenant's active PracticeProfile rendered as Markdown. Every one of the
- * firm's skills already instructs itself to "read PRACTICE_PROFILE.md
- * first" — this is that instruction satisfied literally, by putting the
- * profile directly in context rather than requiring a separate file-read
- * tool call.
+ * tenant's active PracticeProfile rendered as Markdown, then the tenant's
+ * FIRM IDENTITY section. Every one of the firm's skills already instructs
+ * itself to "read PRACTICE_PROFILE.md first": this is that instruction
+ * satisfied literally, by putting the profile directly in context rather
+ * than requiring a separate file-read tool call.
  */
-export function buildSystemPrompt(
-  skillMarkdown: string,
-  practiceProfileMarkdown: string | null,
-  referenceFiles: { path: string; content: string }[] = [],
-  runtimeNotes: string | null = null
-): string {
+export function buildSystemPrompt(params: {
+  skillMarkdown: string;
+  practiceProfileMarkdown: string | null;
+  referenceFiles?: { path: string; content: string }[];
+  runtimeNotes?: string | null;
+  /** The run's input_snapshot.firmIdentity; null renders the "not set up" instructions. */
+  firmIdentity: FirmIdentitySnapshot | null;
+}): string {
+  const referenceFiles = params.referenceFiles ?? [];
   const referenceSection = referenceFiles.length
     ? "\n\n---\n\n" + referenceFiles.map((f) => `# ${f.path}\n\n${f.content}`).join("\n\n---\n\n")
     : "";
 
   return [
-    skillMarkdown,
+    params.skillMarkdown,
     referenceSection,
-    runtimeNotes ? `\n\n---\n\n${runtimeNotes}` : "",
+    params.runtimeNotes ? `\n\n---\n\n${params.runtimeNotes}` : "",
     "\n\n---\n\n",
     "# PRACTICE_PROFILE.md\n\n",
-    practiceProfileMarkdown ??
+    params.practiceProfileMarkdown ??
       "No practice profile has been confirmed yet for this firm. Apply *standard* posture across the board, note that assumption explicitly in your output, and flag that the firm should complete its practice profile setup.",
+    "\n\n---\n\n",
+    buildFirmIdentitySection(params.firmIdentity),
   ].join("");
+}
+
+/**
+ * The FIRM IDENTITY section. The firm's skills (skills-content/) were
+ * written for one firm and name it, its attorney and its contact details
+ * throughout; this tells the model to use the tenant's firm and signer
+ * instead, or bracketed placeholders and a flag when the tenant has not set
+ * its identity up. Rendered only from the snapshot's content, never its
+ * capturedAt, so it is byte-identical across a tenant's runs while the
+ * identity is unchanged (the system prompt is one cached block).
+ */
+export function buildFirmIdentitySection(snapshot: FirmIdentitySnapshot | null): string {
+  const lines: string[] = [
+    "# FIRM IDENTITY",
+    "",
+    "The skill text above (SKILL.md, its references, and the examples, templates and scripts it describes) was written for The Law Firm of Nisreen S. Mousa, PC (also written with \"P.C.\" or without the suffix). It names that firm, its attorney Nisreen S. Mousa (also \"Nisreen Mousa\" and \"Ms. Mousa\"), and that firm's letterhead and contact details: its street address, office phone and fax numbers, email address, bar number, EOIR ID, and signature. Treat all of those as examples from the firm the skill was written for. This run is for the firm in this section.",
+    "",
+    "- Wherever the skill text names that firm, use this firm's legal name instead.",
+    "- Wherever it names Ms. Mousa or Nisreen S. Mousa (as the attorney, the signer, the person who serves a document, or the person who reviews and signs a draft), use this firm's default signer instead. When the matter or the attorney's note names another attorney or accredited representative on this firm's roster, that person takes the default signer's place.",
+    "- Wherever it gives that firm's address, phone or fax number, email, bar number, EOIR ID, or signature, use the matching detail of this firm or of the signer. A rule in the skill text about one of that firm's own details (for example, which of its fax numbers to print) is about that firm only; print this firm's detail instead.",
+    "- Never write that firm's name, its attorney's name, or any of its contact details into anything you produce, unless the same detail is listed for this firm below.",
+    "- Where the skill text says to ask or tell Andrew (a staff member at that firm), address the item to the attorney in your report instead.",
+    "- An accredited representative is not an attorney: never give one \"Esq.\" or a bar number; use their title and EOIR ID where the skill text prints an attorney's.",
+    "- Where a firm or signer detail is needed and is not listed for this firm below, write a bracketed placeholder such as [FIRM PHONE], [ATTORNEY BAR NUMBER] or [ATTORNEY EOIR ID], never a value taken from the skill text or from memory, and list each placeholder in your report wherever it records flags, open items, or gaps.",
+    "- A generator tool that prints the letterhead or the signature block fills them from this firm identity itself; follow its description.",
+  ];
+
+  const missing = missingFirmIdentityFields(snapshot);
+  if (!snapshot || (!snapshot.firm && snapshot.attorneys.length === 0)) {
+    lines.push(
+      "",
+      "## Firm identity setup is incomplete",
+      "",
+      "This firm has not set up its firm identity. Use bracketed placeholders for every firm and signer detail: [FIRM NAME], [FIRM ADDRESS], [FIRM PHONE], [FIRM FAX], [FIRM EMAIL], [ATTORNEY NAME], [ATTORNEY TITLE], [ATTORNEY BAR NUMBER], [ATTORNEY EOIR ID]. " +
+        "Flag in your report, wherever it records flags, open items, or gaps, that the firm identity setup is incomplete (an owner/admin or attorney completes it on the app's Firm page) and that every placeholder must be filled before anything is filed or sent."
+    );
+    return lines.join("\n");
+  }
+
+  const firm = snapshot.firm;
+  const value = (v: string | null | undefined, absent: string) => (v ? v : absent);
+  lines.push("", "## Firm", "");
+  if (firm) {
+    lines.push(`- Legal name: ${firm.legalName}`);
+    lines.push(
+      firm.addressLines.length
+        ? `- Address, one letterhead line each: ${firm.addressLines.map((l) => `"${l}"`).join(", ")}`
+        : "- Address: [FIRM ADDRESS] (not provided)"
+    );
+    lines.push(`- Office phone: ${value(firm.phone, "[FIRM PHONE] (not provided)")}`);
+    lines.push(`- Fax: ${value(firm.fax, "none on file; leave fax lines out")}`);
+    lines.push(`- Email: ${value(firm.email, "[FIRM EMAIL] (not provided)")}`);
+    lines.push(`- Website: ${value(firm.website, "none on file")}`);
+    lines.push(`- Letterhead licensure line: ${value(firm.licensureLine, "none on file; leave it out")}`);
+  } else {
+    lines.push("- Not provided: use [FIRM NAME], [FIRM ADDRESS], [FIRM PHONE], [FIRM FAX] and [FIRM EMAIL].");
+  }
+
+  lines.push("", "## Attorneys and accredited representatives", "");
+  if (snapshot.attorneys.length === 0) {
+    lines.push("- None on the roster: use [ATTORNEY NAME], [ATTORNEY TITLE], [ATTORNEY BAR NUMBER] and [ATTORNEY EOIR ID].");
+  } else {
+    for (const attorney of snapshot.attorneys) lines.push(`- ${rosterLine(attorney)}`);
+    const signer = defaultSigner(snapshot);
+    lines.push(
+      "",
+      signer
+        ? `Default signer: ${signer.fullName}.`
+        : "No default signer is marked: use the attorney the matter or the attorney's note names, or [ATTORNEY NAME]."
+    );
+  }
+
+  if (missing.length > 0) {
+    lines.push(
+      "",
+      "## Firm identity setup is incomplete",
+      "",
+      `Missing: ${missing.join("; ")}. Use bracketed placeholders for these, and flag in your report, wherever it records flags, open items, or gaps, that the firm identity setup is incomplete (missing: ${missing.join("; ")}).`
+    );
+  }
+  return lines.join("\n");
+}
+
+function rosterLine(attorney: FirmIdentitySnapshotAttorney): string {
+  const parts: string[] = [];
+  parts.push(attorney.role === "accredited_representative" ? "accredited representative" : "attorney");
+  if (attorney.title) parts.push(`title "${attorney.title}"`);
+  if (attorney.role === "attorney") {
+    parts.push(
+      attorney.barNumber
+        ? `bar: ${attorney.barState ? `${attorney.barState} ` : ""}No. ${attorney.barNumber}`
+        : "bar number: [ATTORNEY BAR NUMBER] (not provided)"
+    );
+  }
+  parts.push(attorney.eoirId ? `EOIR ID: ${attorney.eoirId}` : "EOIR ID: none on file");
+  if (attorney.email) parts.push(`email: ${attorney.email}`);
+  if (attorney.isDefaultSigner) parts.push("DEFAULT SIGNER");
+  parts.push(attorney.hasSignature ? "signature image on file" : "no signature image on file");
+  return `${attorney.fullName} (id ${attorney.id}): ${parts.join("; ")}.`;
 }
 
 /**

@@ -129,6 +129,7 @@ def validate_block(block, path):
         check_str(block.get("text"), path + ".text")
         check_enum(block.get("style"), path + ".style", ("body", "quote", "indented"))
         check_enum(block.get("align"), path + ".align", tuple(ALIGNMENTS))
+        check_number(block.get("first_line_indent"), path + ".first_line_indent", 0, 1.5)
     elif kind in ("numbered", "bulleted"):
         items = block.get("items")
         if not isinstance(items, list) or not items:
@@ -173,7 +174,10 @@ def validate(spec):
     if not title.strip():
         fail("title must not be empty")
     check_bool(spec.get("show_title"), "show_title")
+    check_bool(spec.get("firm_letterhead"), "firm_letterhead")
+    validate_letterhead(spec)
     check_lines(spec.get("counsel_block"), "counsel_block")
+    check_lines(spec.get("top_right_lines"), "top_right_lines")
     check_lines(spec.get("header_lines"), "header_lines")
     caption = spec.get("caption")
     if caption is not None:
@@ -182,6 +186,7 @@ def validate(spec):
         for key in ("lines", "left", "right"):
             check_lines(caption.get(key), "caption." + key)
         check_str(caption.get("divider"), "caption.divider", required=False, max_len=3)
+    check_lines(spec.get("after_caption_lines"), "after_caption_lines")
     sections = spec.get("sections")
     if not isinstance(sections, list) or not sections:
         fail("sections must be a non-empty list")
@@ -192,6 +197,7 @@ def validate(spec):
         check_str(section.get("heading"), path + ".heading", required=False, max_len=1000)
         check_number(section.get("level"), path + ".level", 1, 3, integer=True)
         check_bool(section.get("page_break_before"), path + ".page_break_before")
+        check_bool(section.get("repeat_caption"), path + ".repeat_caption")
         blocks = section.get("blocks")
         if not isinstance(blocks, list):
             fail("%s.blocks must be a list" % path)
@@ -207,6 +213,51 @@ def validate(spec):
     check_bool(spec.get("number_first_page"), "number_first_page")
     check_str(spec.get("confidentiality_banner"), "confidentiality_banner", required=False, max_len=200)
     check_bool(spec.get("plain_ascii"), "plain_ascii")
+    check_bool(spec.get("forbid_typographic_punctuation"), "forbid_typographic_punctuation")
+
+
+def validate_letterhead(spec):
+    """The letterhead the app fills from the firm identity when firm_letterhead is set."""
+    letterhead = spec.get("letterhead")
+    if letterhead is None:
+        if spec.get("firm_letterhead"):
+            fail("firm_letterhead is set but no letterhead was supplied with the spec")
+        return
+    if not isinstance(letterhead, dict):
+        fail("letterhead must be an object")
+    for key in ("name", "phone", "email"):
+        if not check_str(letterhead.get(key), "letterhead." + key, max_len=500).strip():
+            fail("letterhead.%s must not be empty" % key)
+    check_lines(letterhead.get("address_lines"), "letterhead.address_lines", required=True)
+    for key in ("fax", "licensure_line", "website"):
+        check_str(letterhead.get(key), "letterhead." + key, required=False, max_len=500)
+
+
+# Characters forbid_typographic_punctuation refuses: en and em dashes, curly
+# single and double quotation marks.
+TYPOGRAPHIC_PUNCTUATION = "\u2013\u2014\u2018\u2019\u201c\u201d"
+
+
+def model_text(spec):
+    """The spec without the app-filled letterhead: the text the punctuation gates check."""
+    return dict((k, v) for k, v in spec.items() if k != "letterhead")
+
+
+def find_typographic(obj, path="spec", found=None):
+    """Every dash or curly quote forbid_typographic_punctuation refuses, with where it first appears."""
+    if found is None:
+        found = {}
+    if isinstance(obj, str):
+        for ch in obj:
+            if ch in TYPOGRAPHIC_PUNCTUATION:
+                found.setdefault(ch, path)
+    elif isinstance(obj, list):
+        for i, v in enumerate(obj):
+            find_typographic(v, "%s[%d]" % (path, i), found)
+    elif isinstance(obj, dict):
+        for k, v in obj.items():
+            find_typographic(v, "%s.%s" % (path, k), found)
+    return found
 
 
 def find_non_ascii(obj, path="spec", found=None):
@@ -328,6 +379,29 @@ def shade_cell(cell, fill):
     tc_pr.append(shd)
 
 
+# The w:pPr children that must come after w:pBdr (the schema's order).
+PBDR_SUCCESSORS = (
+    "w:shd", "w:tabs", "w:suppressAutoHyphens", "w:kinsoku", "w:wordWrap", "w:overflowPunct",
+    "w:topLinePunct", "w:autoSpaceDE", "w:autoSpaceDN", "w:bidi", "w:adjustRightInd",
+    "w:snapToGrid", "w:spacing", "w:ind", "w:contextualSpacing", "w:mirrorIndents",
+    "w:suppressOverlap", "w:jc", "w:textDirection", "w:textAlignment", "w:textboxTightWrap",
+    "w:outlineLvl", "w:divId", "w:cnfStyle", "w:rPr", "w:sectPr", "w:pPrChange",
+)
+
+
+def bottom_border(par):
+    """A single 1.5 pt rule under the paragraph (the letterhead's)."""
+    p_pr = par._p.get_or_add_pPr()
+    p_bdr = OxmlElement("w:pBdr")
+    bottom = OxmlElement("w:bottom")
+    bottom.set(qn("w:val"), "single")
+    bottom.set(qn("w:sz"), "12")
+    bottom.set(qn("w:space"), "1")
+    bottom.set(qn("w:color"), "auto")
+    p_bdr.append(bottom)
+    p_pr.insert_element_before(p_bdr, *PBDR_SUCCESSORS)
+
+
 def repeat_as_header(row):
     tr_pr = row._tr.get_or_add_trPr()
     el = OxmlElement("w:tblHeader")
@@ -442,12 +516,64 @@ class Builder(object):
 
     # ---- front matter
 
-    def counsel_block(self):
-        block = self.spec.get("counsel_block")
-        if not block:
+    def letterhead(self):
+        """
+        The firm letterhead the app filled from the firm identity: the name
+        (16 pt) and address lines (14 pt) bold in capitals, the licensure line
+        and website in italics, all centered, then two bold italic contact
+        rows, the phone with "Email Address" and the fax with the email
+        address flush right, and a rule under them.
+        """
+        letterhead = self.spec.get("letterhead")
+        if not letterhead:
             return
-        for line in block:
-            add_inline(single_spaced(self.doc.add_paragraph()), line)
+        centered = []
+        par = single_spaced(self.doc.add_paragraph())
+        add_text_run(par, letterhead["name"].upper(), bold=True, size=16)
+        centered.append(par)
+        for line in letterhead.get("address_lines") or []:
+            par = single_spaced(self.doc.add_paragraph())
+            add_text_run(par, line.upper(), bold=True, size=14)
+            centered.append(par)
+        for line in (letterhead.get("licensure_line"), letterhead.get("website")):
+            if line:
+                par = single_spaced(self.doc.add_paragraph())
+                add_text_run(par, line, italic=True)
+                centered.append(par)
+        for par in centered:
+            par.alignment = WD_ALIGN_PARAGRAPH.CENTER
+
+        fax = letterhead.get("fax")
+        rows = [
+            (letterhead["phone"], "Email Address"),
+            ("%s(fax)" % fax if fax else "", letterhead["email"]),
+        ]
+        for i, (left, right) in enumerate(rows):
+            par = single_spaced(self.doc.add_paragraph())
+            par.paragraph_format.tab_stops.add_tab_stop(Inches(TEXT_WIDTH_IN), WD_TAB_ALIGNMENT.RIGHT)
+            add_text_run(par, left, bold=True, italic=True)
+            add_text_run(par, "\t", bold=True, italic=True)
+            add_text_run(par, right, bold=True, italic=True)
+            if i == len(rows) - 1:
+                bottom_border(par)
+        self.doc.add_paragraph()
+
+    def counsel_block(self):
+        block = self.spec.get("counsel_block") or []
+        right = self.spec.get("top_right_lines") or []
+        if not block and not right:
+            return
+        if right:
+            # Counsel at the left and, level with it, lines flush right (e.g. a
+            # detention status): one borderless row, drawn like the caption.
+            table = self.doc.add_table(rows=1, cols=2)
+            set_column_widths(table, [TEXT_WIDTH_IN - 2.0, 2.0])
+            cells = table.rows[0].cells
+            write_cell(cells[0], "\n".join(block), self.size)
+            write_cell(cells[1], "\n".join(right), self.size, align=WD_ALIGN_PARAGRAPH.RIGHT)
+        else:
+            for line in block:
+                add_inline(single_spaced(self.doc.add_paragraph()), line)
         self.doc.add_paragraph()
 
     def header_lines(self):
@@ -486,6 +612,14 @@ class Builder(object):
         if wrote:
             self.doc.add_paragraph()
 
+    def after_caption(self):
+        lines = self.spec.get("after_caption_lines")
+        if not lines:
+            return
+        for line in lines:
+            add_inline(single_spaced(self.doc.add_paragraph()), line)
+        self.doc.add_paragraph()
+
     def title(self):
         if self.spec.get("show_title", True) is False:
             return
@@ -497,7 +631,7 @@ class Builder(object):
 
     # ---- body
 
-    def body_paragraph(self, text, style="body", align=None):
+    def body_paragraph(self, text, style="body", align=None, first_line_indent=None):
         par = self.doc.add_paragraph()
         fmt = par.paragraph_format
         fmt.space_before = Pt(0)
@@ -510,10 +644,11 @@ class Builder(object):
         else:
             fmt.line_spacing = self.line_spacing
             fmt.space_after = self.body_after
+            indent = self.first_line_indent if first_line_indent is None else first_line_indent
             if style == "indented":
                 fmt.left_indent = Inches(0.5)
-            elif self.first_line_indent:
-                fmt.first_line_indent = Inches(self.first_line_indent)
+            elif indent:
+                fmt.first_line_indent = Inches(indent)
             par.alignment = ALIGNMENTS[align] if align else self.body_align
         add_inline(par, text)
         return par
@@ -567,7 +702,9 @@ class Builder(object):
     def block(self, block):
         kind = block["type"]
         if kind == "paragraph":
-            self.body_paragraph(block["text"], block.get("style") or "body", block.get("align"))
+            self.body_paragraph(
+                block["text"], block.get("style") or "body", block.get("align"), block.get("first_line_indent")
+            )
         elif kind == "numbered":
             number = block.get("start") or 1
             for item in block["items"]:
@@ -590,6 +727,16 @@ class Builder(object):
     def section(self, section, first):
         heading = section.get("heading")
         page_break = bool(section.get("page_break_before")) and not first
+        if section.get("repeat_caption"):
+            # A brief's first text page after its cover page: the court
+            # heading, caption and title again, without the first page's
+            # counsel block, top_right_lines or after_caption_lines.
+            if page_break:
+                self.doc.add_paragraph().add_run().add_break(WD_BREAK.PAGE)
+                page_break = False
+            self.header_lines()
+            self.caption()
+            self.title()
         if heading:
             level = section.get("level") or 1
             par = self.doc.add_paragraph(style="Heading %d" % level)
@@ -604,9 +751,11 @@ class Builder(object):
     def build(self, out_path):
         self.setup()
         self.header_footer()
+        self.letterhead()
         self.counsel_block()
         self.header_lines()
         self.caption()
+        self.after_caption()
         self.title()
         for i, section in enumerate(self.spec["sections"]):
             self.section(section, first=(i == 0 and not self.has_front_matter()))
@@ -616,9 +765,12 @@ class Builder(object):
     def has_front_matter(self):
         spec = self.spec
         return bool(
-            spec.get("counsel_block")
+            spec.get("letterhead")
+            or spec.get("counsel_block")
+            or spec.get("top_right_lines")
             or spec.get("header_lines")
             or spec.get("caption")
+            or spec.get("after_caption_lines")
             or spec.get("show_title", True) is not False
         )
 
@@ -671,8 +823,10 @@ def main():
         except ValueError as err:
             fail("spec.json is not valid JSON: %s" % err)
     validate(spec)
+    # Both gates check the model's text only: the letterhead is the firm's
+    # own name and details, which the model cannot change.
     if spec.get("plain_ascii"):
-        found = find_non_ascii(spec)
+        found = find_non_ascii(model_text(spec))
         if found:
             detail = "\n".join(
                 "  U+%04X %r first seen in %s" % (ord(ch), ch, where) for ch, where in sorted(found.items())
@@ -681,6 +835,17 @@ def main():
                 "plain_ascii is set, but the spec contains non-ASCII characters:\n%s\n"
                 "Replace them (a hyphen or comma for a dash, straight quotes for curly ones) "
                 "or drop plain_ascii if the characters are intended, e.g. an accent in a name." % detail
+            )
+    if spec.get("forbid_typographic_punctuation"):
+        found = find_typographic(model_text(spec))
+        if found:
+            detail = "\n".join(
+                "  U+%04X %r first seen in %s" % (ord(ch), ch, where) for ch, where in sorted(found.items())
+            )
+            fail(
+                "forbid_typographic_punctuation is set, but the spec contains dashes or curly quotes:\n%s\n"
+                "Replace each dash with a comma, colon, semicolon, parentheses or a new sentence, "
+                "and each curly quote or apostrophe with a straight one." % detail
             )
     print("Wrote %s" % Builder(spec).build(args[1]))
 

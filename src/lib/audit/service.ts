@@ -26,6 +26,22 @@ export const AUDIT_ACTIONS = {
   skillRunFailed: "skill_run.failed",
   /** A pending practice profile version was confirmed and became the active one. The value predates this list. */
   practiceProfileActivated: "practice_profile.confirm",
+  /** The firm identity (letterhead details) was created or changed; after.changedFields names the fields. */
+  firmIdentityUpdated: "firm_identity.update",
+  /** A person was added to the firm's attorney/representative roster. */
+  firmAttorneyAdded: "firm_attorney.create",
+  /** A roster entry was changed (after.changedFields), including becoming or ceasing to be the default signer. */
+  firmAttorneyUpdated: "firm_attorney.update",
+  /** A roster entry was removed. */
+  firmAttorneyRemoved: "firm_attorney.delete",
+  /** A signature image was stored for a roster entry (replacing any earlier one). */
+  firmSignatureUploaded: "firm_signature.upload",
+  /** A roster entry's signature image was removed. */
+  firmSignatureRemoved: "firm_signature.remove",
+  /** A short-lived preview URL for a signature image was issued to a user. */
+  firmSignaturePreviewIssued: "firm_signature.preview",
+  /** A generator embedded a roster entry's signature image in a generated document (after.documentId). */
+  firmSignatureApplied: "firm_signature.applied",
 } as const;
 
 export type AuditAction = (typeof AUDIT_ACTIONS)[keyof typeof AUDIT_ACTIONS];
@@ -46,7 +62,12 @@ export const SYSTEM_ACTORS = {
   workerShutdown: "system:worker-shutdown",
 } as const;
 
-export type AuditResourceType = "document" | "skill_run" | "practice_profile_version";
+export type AuditResourceType =
+  | "document"
+  | "skill_run"
+  | "practice_profile_version"
+  | "firm_identity"
+  | "firm_attorney";
 
 export type AuditEvent = {
   tenantId: string;
