@@ -44,7 +44,7 @@ export const directExamOutputSchema = z.object({
     reliefSought: z
       .string()
       .describe(
-        "The relief the element map was adapted to, and where that came from: the record, a claim-evaluation result, or the attorney's note"
+        "The relief the element map was adapted to, and where that came from: the record, the attorney's note, or a claim-evaluation result pasted into the note or uploaded to the matter"
       ),
     controllingCircuit: z
       .string()
@@ -281,8 +281,15 @@ export const directExam = defineSkill({
   // Two documents: draft, render, fix and render each, then submit, with
   // room for the 20-page render limit on a long counsel script.
   maxIterations: 24,
+  // "Before anything" pulls from claim-evaluation's element scoring,
+  // evidence-organizer's exhibit index (also a Tier One item) and bench-memo
+  // section 5. A run reads only the matter's documents and this note: a bench
+  // memo generated here is a matter document, but claim-evaluation and
+  // evidence-organizer generate none, so their results exist only as those
+  // runs' reports. The note asks for them, and for the Tier One records to
+  // be uploaded; without them the run drafts from the record with brackets.
   needsNote: true,
   notePlaceholder:
-    "Case note for Draft direct exam (optional): who is testifying (the respondent, or a witness and their relationship); the relief sought; the protected grounds and the particular social group formulation word for word; the cross attacks you expect; hearing date, court and judge; interpreter language and dialect; whether the judge takes direct in full or lets the declaration carry, and any time limit; which witnesses testify and in what order; corroboration that could not be obtained and why.",
+    "Case note for Draft direct exam (optional): who is testifying (the respondent, or a witness and their relationship); the relief sought; the protected grounds and the particular social group formulation word for word; the cross attacks you expect; hearing date, court and judge; interpreter language and dialect; whether the judge takes direct in full or lets the declaration carry, and any time limit; which witnesses testify and in what order; corroboration that could not be obtained and why; and the claim-evaluation element scoring, the evidence-organizer exhibit index with tabs and page ranges, and the bench memo's section 5 question numbers, if they are not in the uploaded documents (this run cannot read other runs' reports). Upload the signed declaration, the applications as filed, and every prior sworn statement (credible or reasonable fear interview, asylum office interview and notes, airport or secondary inspection statement, any prior application).",
   applicableCaseTypes: ["asylum_defensive", "withholding_cat", "cancellation"],
 });

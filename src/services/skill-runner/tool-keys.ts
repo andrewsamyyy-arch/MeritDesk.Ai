@@ -24,13 +24,17 @@ export const TOOL_KEYS = [
   // travel.state.gov); every call is written to the run's verification log.
   "fetch_uscis_page",
   // packet-build's I-589 fill, exposed to the model as "fill_pdf_form": fills
-  // a clean fillable PDF form on the matter (templates/packet-build/
-  // pdf_form.py, pypdf) and stores the filled PDF; Part E preparer values come
-  // from the firm identity.
+  // the blank fillable I-589 (uploaded to the matter, or the current one
+  // downloaded from uscis.gov and scanned with ClamAV) with
+  // templates/packet-build/pdf_form.py (pypdf) and stores the filled PDF;
+  // Part E preparer values come from the firm identity.
   "fill_pdf_form_packet_build",
   // vawa-packet-build's form fill, exposed to the model as "fill_pdf_form":
-  // fills a clean fillable PDF form on the matter from {field, value} pairs
-  // (templates/vawa-packet-build/pdf_form.py) and stores the filled PDF.
+  // fills a blank fillable I-360, I-485 or I-765 (uploaded to the matter, or
+  // the current one downloaded from uscis.gov and scanned with ClamAV) from
+  // {field, value} pairs (templates/vawa-packet-build/pdf_form.py) and stores
+  // the filled PDF; preparer and firm details (firm_values) come from the
+  // firm identity.
   "fill_pdf_form_vawa",
   // i90-packet-build's form filler, exposed to the model as
   // "fill_uscis_form_pdf": inspects, then fills, the official fillable Form
@@ -52,18 +56,25 @@ export const TOOL_KEYS = [
   // and signer the server fills from the firm identity.
   "generate_docx_i130",
   // packet-build's field lister, exposed to the model as "list_pdf_form_fields":
-  // a clean fillable PDF form's fields (qualified names, types, limits, states,
-  // tooltips) and its printed edition, for fill_pdf_form_packet_build.
+  // the blank I-589's fields (qualified names, types, limits, states,
+  // tooltips) and its printed edition, uploaded or from uscis.gov, for
+  // fill_pdf_form_packet_build.
   "list_pdf_form_fields_packet_build",
   // vawa-packet-build's field lister, exposed to the model as
-  // "list_pdf_form_fields": a blank fillable PDF form's fields (name, type,
-  // tooltip, limits, printed edition), for fill_pdf_form_vawa.
+  // "list_pdf_form_fields": the fields (name, type, tooltip, limits, printed
+  // edition) of a blank I-360, I-485 or I-765, uploaded or from uscis.gov,
+  // for fill_pdf_form_vawa.
   "list_pdf_form_fields_vawa",
   // packet-build's companion-skill loader, exposed to the model as
   // "load_companion_skill": the seeded instructions of claim-evaluation,
   // declaration-draft, country-conditions-research, evidence-organizer,
   // brief-draft or packet-review for that build step (tools/companion-skills.ts).
   "load_companion_skill_packet_build",
+  // legal-argument-research's reference loader, exposed to the model as
+  // "load_motion_references": the motion-elements, ICPM-mechanics and ICPM/BIA
+  // checklist references of eoir-motion-self-review and eoir-filing-compliance
+  // that its references/eoir-motions.md points to (tools/legal-argument-research.ts).
+  "load_motion_references_legal_argument_research",
   // asylum-interview-prep-build's QA gate, exposed to the model as
   // "load_qa_gate_skill": returns asylum-interview-prep-review's latest seeded
   // SKILL.md (tools/companion-skills.ts).
@@ -85,7 +96,9 @@ export const TOOL_KEYS = [
   "make_corrected_copy_orthography",
   // Renders a document's pages as images for the model's visual self-QA: one
   // generated earlier in the run (a Word file, or a PDF a form or packet tool
-  // produced), or any clean Word file on the matter. Pair it with a generator key.
+  // produced), or any clean Word file on the matter (by the document_id the
+  // run's document inventory lists). Pair it with a generator key, or use it
+  // alone in a review skill that must see a Word file's layout.
   "render_and_qa_docx",
 ] as const;
 

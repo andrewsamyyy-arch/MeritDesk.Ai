@@ -208,7 +208,9 @@ const filledFormFields = {
 // This mirrors skills-content/i90-packet-review/SKILL.md "Report format",
 // items 1-13: the same shape as i90PacketReviewOutputSchema in
 // ./i90-packet-review.ts (kept in step with it; skill modules import only
-// zod and ./types).
+// zod and ./types), except that items 4-11 stay required here. The review
+// makes them optional for a run that stops at its scope; the QA gate runs
+// only over a packet this build produced, which is in scope.
 const qaLiveCheckSchema = z.object({
   verified: z.boolean(),
   finding: z
@@ -735,7 +737,7 @@ export const i90PacketBuild = defineSkill({
   // fetch_uscis_page: SECTION 2's run-time verification on uscis.gov (its
   // text has no links). fill_uscis_form_pdf_i90: items 5 and 6, the filled
   // I-90 and G-28 (../tools/i90-packet-build.ts), from the blank PDFs it finds
-  // on the forms' uscis.gov pages itself.
+  // on the forms' uscis.gov pages itself and malware-scans before use.
   // generate_document + render_and_qa_docx: item 7, the cover letter, and
   // item 11, the client instruction sheet (render_and_qa_docx also shows the
   // filled forms' pages). load_qa_gate_skill_i90_packet_review: SECTION 8.
@@ -757,6 +759,6 @@ export const i90PacketBuild = defineSkill({
   maxIterations: 30,
   needsNote: true,
   notePlaceholder:
-    "Case note for Build I-90 packet (optional): what happened to the card and when, whether the client is in the United States, travel since becoming an LPR, any arrest, citation, conviction, removal or prior filing history, any N-400 filed or planned, any urgent need for proof of status, ability to pay the fee, the client's language and interpreter, and the office's filing channel and mailing method, if not in the uploaded documents. The blank I-90 and G-28 are taken from uscis.gov; upload the current blank fillable PDFs to the matter only if that fails.",
+    "Case note for Build I-90 packet (optional): what happened to the card and when, whether the client is in the United States, travel since becoming an LPR, any arrest, citation, conviction, removal or prior filing history, any N-400 filed or planned, any urgent need for proof of status, ability to pay the fee, the client's language and interpreter, and the office's filing channel and mailing method, if not in the uploaded documents. The blank I-90 and G-28 are taken from uscis.gov and malware-scanned before use; upload the current blank fillable PDFs to the matter only if that fails.",
   applicableCaseTypes: ["i90"],
 });

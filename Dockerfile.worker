@@ -8,7 +8,12 @@
 #   them);
 # - ClamAV (clamscan + freshclam), poppler-utils (pdftotext, pdfinfo) and
 #   python-docx for the document-ingest job's malware scan and text
-#   extraction (src/services/ingest/ingest.ts);
+#   extraction (src/services/ingest/ingest.ts), and for the form tools that
+#   download a blank form from uscis.gov and scan it before use;
+# - qpdf for the asylum fee proof packet's PDF assembly and page-number
+#   overlay (src/services/docx-generator/templates/asylum-fee-proof-packet/
+#   fee_packet.py); the Python packages it and the PDF form fillers need are
+#   in requirements.txt;
 # - util-linux (setpriv, unshare) for the sandbox those tools run in.
 # The web app's Dockerfile deliberately carries none of these.
 
@@ -21,6 +26,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     libreoffice \
     fonts-liberation2 \
     poppler-utils \
+    qpdf \
     clamav \
     clamav-freshclam \
     util-linux \

@@ -123,7 +123,7 @@ type MatterDocument = {
 
 /**
  * One of this matter's documents, named by the model by id or by file name
- * (the run's document labels show file names, not ids). Returns an error the
+ * (the document labels show file names; the inventory also lists each document_id). Returns an error the
  * model can act on instead of throwing.
  */
 async function findMatterDocument(reference: string, ctx: ToolExecutionContext): Promise<MatterDocument | string> {
@@ -208,6 +208,17 @@ function describeExecError(err: unknown): string {
     // Windows ships a "python3" that only opens the Microsoft Store.
     if (/Python was not found/i.test(output)) {
       return "python3 is not installed on this machine (only the Windows Store alias is); the packet is built on the worker image";
+    }
+    // A worker image built without the packet's dependencies (requirements.txt,
+    // qpdf in Dockerfile.worker): name the setup problem, so the run reports it
+    // instead of retrying the build with other inputs.
+    const missingModule = /ModuleNotFoundError: No module named '([^']+)'/.exec(output);
+    if (missingModule) {
+      return `the worker image is missing the Python package "${missingModule[1]}" (the fee packet needs pdfplumber, Pillow, numpy and reportlab from requirements.txt). This is a server setup problem; a retry or other inputs will not fix it.`;
+    }
+    const missingBinary = /FileNotFoundError: \[Errno 2\] No such file or directory: '(qpdf|pdftoppm|soffice)'/.exec(output);
+    if (missingBinary) {
+      return `the worker image is missing the "${missingBinary[1]}" command (Dockerfile.worker must install qpdf, poppler-utils and libreoffice). This is a server setup problem; a retry or other inputs will not fix it.`;
     }
     // The script's own errors end its output; keep the end.
     return output.length > 2000 ? `...${output.slice(-2000)}` : output;

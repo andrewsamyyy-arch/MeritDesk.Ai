@@ -16,7 +16,7 @@ import {
   type FirmIdentitySnapshotAttorney,
 } from "@/lib/firm-identity/schema";
 import { getObjectBytes } from "@/lib/s3";
-import { execUntrusted, readToolOutput } from "@/services/sandbox/untrusted-exec";
+import { execUntrusted, readToolOutput, UntrustedToolSandboxError } from "@/services/sandbox/untrusted-exec";
 import { cleanupWorkDir, DOCX_TEMPLATES_DIR, rasterizePdfPages } from "@/services/docx-generator/generate";
 import { toJsonSchemaObject } from "../json-schema";
 import {
@@ -54,6 +54,11 @@ import { createQaGateSkillTool } from "./companion-skills";
  * form's own PDF from its HTML, and downloads that, on the same https-only,
  * redirect-checked terms as fetch_uscis_page; both requests go to the run's
  * verification log with their hashes. Inspect and fill read the same download.
+ * A downloaded PDF is a file from the internet, and createGeneratedDocument
+ * stores the filled copy as "clean" (the ingest job does not scan it again),
+ * so it is scanned with ClamAV first, as an upload is, before any parser
+ * reads it: only a scan that ran and found nothing lets it be used, and
+ * otherwise the model is told to use an uploaded blank (fail closed).
  *
  * What the model cannot control (docs/ADDING_A_SKILL.md 2.8): the firm's and
  * the representative's details. Fields that hold them (the G-28's attorney
@@ -75,6 +80,10 @@ const MAX_FORM_PDF_BYTES = 20 * 1024 * 1024;
 const FORM_FETCH_TIMEOUT_MS = 30_000;
 const MAX_FORM_REDIRECTS = 5;
 const SCRIPT_TIMEOUT_MS = 120_000;
+// clamscan loads the whole signature database on every run (tens of seconds
+// on a small VM), as in the document-ingest job, so its timeout is generous.
+const SCAN_TIMEOUT_MS = 8 * 60_000;
+const SCANNED_FORM_FILE = "download.pdf";
 // The field list of a long form, as JSON, is well under this.
 const SCRIPT_MAX_BUFFER = 8 * 1024 * 1024;
 // JSON around a tool result in every later request, on top of the text.
@@ -323,20 +332,71 @@ function pdfLinksIn(html: string, page: URL, form: I90PacketForm): { formPdfs: U
   return { formPdfs, otherPdfs: all.filter((link) => !formPdfs.includes(link)) };
 }
 
+/**
+ * Scans a downloaded blank form with ClamAV, sandboxed, with the flags and
+ * exit-code reading of the document-ingest job's scan (src/services/ingest/
+ * ingest.ts scanWithClamAv). Fails closed: null only when clamscan ran and
+ * found nothing; otherwise why the file is not used (infected, too large to
+ * scan fully, scanner missing or failed, sandbox unavailable).
+ */
+async function scanDownloadedForm(bytes: Buffer): Promise<string | null> {
+  const workDir = await fs.mkdtemp(path.join(os.tmpdir(), "formscan-"));
+  try {
+    const filePath = path.join(workDir, SCANNED_FORM_FILE);
+    await fs.writeFile(filePath, bytes);
+    const maxMb = Math.ceil(MAX_FORM_PDF_BYTES / (1024 * 1024));
+    try {
+      await execUntrusted(
+        "clamscan",
+        [
+          "--no-summary",
+          "--stdout",
+          `--max-filesize=${maxMb}M`,
+          `--max-scansize=${maxMb * 4}M`,
+          "--alert-exceeds-max=yes",
+          filePath,
+        ],
+        { workDir, timeoutMs: SCAN_TIMEOUT_MS }
+      );
+      // Exit code 0: no virus found.
+      return null;
+    } catch (err) {
+      if (err instanceof UntrustedToolSandboxError) return `the worker ${err.message}`;
+      const e = err as Error & { code?: string | number; stdout?: string; stderr?: string; killed?: boolean };
+      if (e.code === "ENOENT") return "ClamAV (clamscan) is not installed on this worker";
+      // Exit codes: 1 virus found, 2 an error occurred.
+      const found = /: (.+) FOUND\s*$/m.exec(e.stdout ?? "");
+      if (e.code === 1 && found) {
+        const signature = found[1].trim();
+        return signature.startsWith("Heuristics.Limits.Exceeded")
+          ? `the file exceeds ClamAV's scanning limits (${signature}), so it cannot be marked clean`
+          : `ClamAV detected ${signature}`;
+      }
+      if (e.killed) return "the malware scan timed out";
+      const detail = (e.stderr || e.stdout || e.message).trim().split("\n").filter(Boolean).slice(-2).join(" ");
+      return `ClamAV failed (${typeof e.code === "number" ? `exit ${e.code}: ` : ""}${detail.slice(0, 300)})`;
+    }
+  } finally {
+    await cleanupWorkDir(workDir);
+  }
+}
+
 // The blank forms this run downloaded, by form and requested URL, so inspect
-// and fill read the same file and uscis.gov is asked once per form. Keyed by
-// the run's tool context, which lives as long as the run.
-const downloadedBlankForms = new WeakMap<ToolExecutionContext, Map<string, BlankForm>>();
+// and fill read the same file and uscis.gov is asked once per form; or why a
+// download that failed its malware scan is not used, so it is not fetched
+// and scanned again. Keyed by the run's tool context, which lives as long as
+// the run.
+const downloadedBlankForms = new WeakMap<ToolExecutionContext, Map<string, BlankForm | string>>();
 
 /**
- * The form's blank fillable PDF from uscis.gov. rawUrl is the form's page
- * (the default) or another uscis.gov page that links it, whose HTML gives the
- * PDF's address, or the PDF itself.
+ * The form's blank fillable PDF from uscis.gov, scanned clean. rawUrl is the
+ * form's page (the default) or another uscis.gov page that links it, whose
+ * HTML gives the PDF's address, or the PDF itself.
  */
 async function fetchBlankFormPdf(rawUrl: string, form: I90PacketForm, ctx: ToolExecutionContext): Promise<BlankForm | string> {
   const cacheKey = `${form} ${rawUrl}`;
   const cached = downloadedBlankForms.get(ctx)?.get(cacheKey);
-  if (cached) return cached;
+  if (cached !== undefined) return cached;
 
   const first = await fetchFromUscis(rawUrl, form, ctx);
   if (typeof first === "string") return first;
@@ -371,10 +431,19 @@ async function fetchBlankFormPdf(rawUrl: string, form: I90PacketForm, ctx: ToolE
     };
   }
 
-  const downloads = downloadedBlankForms.get(ctx) ?? new Map<string, BlankForm>();
-  downloads.set(cacheKey, blank);
+  // Before any parser reads it, and before a filled copy (stored "clean")
+  // can reach the matter.
+  const scanProblem = await scanDownloadedForm(blank.bytes);
+  const outcome: BlankForm | string = scanProblem
+    ? `The blank Form ${form} downloaded from ${blank.source} (sha256 ${blank.sha256.slice(0, 16)}) is not used: it did not pass the malware scan (${scanProblem}). ` +
+      `Ask for the current blank fillable Form ${form} to be uploaded to the matter and use it with blank_form_document, and until then report the filled form as not generated, and why.`
+    : blank;
+  if (scanProblem) console.warn(`[i90-packet-build] blank Form ${form} from ${blank.source} refused: ${scanProblem}`);
+
+  const downloads = downloadedBlankForms.get(ctx) ?? new Map<string, BlankForm | string>();
+  downloads.set(cacheKey, outcome);
   downloadedBlankForms.set(ctx, downloads);
-  return blank;
+  return outcome;
 }
 
 type MatterDocument = {
@@ -390,7 +459,7 @@ type MatterDocument = {
 
 /**
  * A blank form the attorney uploaded to this matter, named by id or by file
- * name (the run's document labels show file names, not ids): clean, a PDF by
+ * name (the document labels show file names; the inventory also lists each document_id): clean, a PDF by
  * content, read at the version the malware scan read.
  */
 async function loadBlankFormDocument(reference: string, ctx: ToolExecutionContext): Promise<BlankForm | string> {
@@ -956,7 +1025,7 @@ export const fillUscisFormPdfTool: SkillTool = {
     name: "fill_uscis_form_pdf",
     description:
       "Fill the official fillable PDF of Form I-90 or Form G-28 (SECTION 7 items 5 and 6) and save it to the matter's documents. It is the only way to produce the filled forms here; never draft a form as a Word document. " +
-      "Two steps per form. (1) action inspect, with form. By default the app takes the blank form from uscis.gov itself: it opens the form's page (https://www.uscis.gov/i-90 or https://www.uscis.gov/g-28), finds the link to the form's fillable PDF in the page's HTML (fetch_uscis_page shows you text only, so you never need the PDF's address), and downloads it, so the edition is the one USCIS publishes now. Give blank_form_url only to name another uscis.gov page that links the form, or a PDF link a failed call listed; give blank_form_document instead for a blank form the attorney uploaded to the matter (its id, or its file name exactly as its label shows it). It returns the edition printed on the form and every fillable field: its full name, type, page, the form's own tooltip (which names the part and item), length limit, and checkbox states or options. " +
+      "Two steps per form. (1) action inspect, with form. By default the app takes the blank form from uscis.gov itself: it opens the form's page (https://www.uscis.gov/i-90 or https://www.uscis.gov/g-28), finds the link to the form's fillable PDF in the page's HTML (fetch_uscis_page shows you text only, so you never need the PDF's address), and downloads it, so the edition is the one USCIS publishes now; the download is scanned for malware before it is opened, and one that does not scan clean is not used. Give blank_form_url only to name another uscis.gov page that links the form, or a PDF link a failed call listed; give blank_form_document instead for a blank form the attorney uploaded to the matter (its id, or its file name exactly as its label shows it). It returns the edition printed on the form and every fillable field: its full name, type, page, the form's own tooltip (which names the part and item), length limit, and checkbox states or options. " +
       "(2) action fill, with the same form and the same blank form source plus fields (the run reuses the file inspect downloaded): one entry per field to fill, by its full name exactly as inspect listed it, with value (text and choice fields: the answer exactly as in your answer table, plain ASCII, None or N/A for a truthful negative), checked (checkboxes) or state (radio groups, and checkboxes with several states). " +
       "For a field that holds the firm's or the representative's details (the G-28's attorney or representative blocks, the I-90 Part 7 preparer block) give firm_value instead: the app fills it from the firm identity in the FIRM IDENTITY section, for the default signer unless signer_attorney_id names another roster member. A typed value carrying the firm's or a roster member's name, bar number, EOIR ID, email or phone is refused. " +
       "Signature fields are never filled and no form is signed: leave the signature and its date for the signer, as SECTION 5 and item 5 say. An unknown field name, an answer longer than its field holds, or a value that is not one of a choice field's options is refused with the reason, and nothing is saved until the whole fill is valid. " +

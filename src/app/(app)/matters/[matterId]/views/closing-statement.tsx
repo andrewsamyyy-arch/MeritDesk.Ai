@@ -158,7 +158,7 @@ export function ClosingStatementView({ output, actions }: SkillViewProps<"closin
             items={closingStatement.authoritiesCited.map((a) => ({
               citation: a.citation,
               verified: a.verified,
-              note: AUTHORITY_SOURCE_LABELS[a.source],
+              note: a.url ? `${AUTHORITY_SOURCE_LABELS[a.source]}; confirmed at ${a.url}` : AUTHORITY_SOURCE_LABELS[a.source],
             }))}
           />
         </div>

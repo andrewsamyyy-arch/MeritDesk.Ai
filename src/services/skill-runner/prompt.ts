@@ -158,13 +158,32 @@ export function buildRuntimeNotes(params: {
 
   if (has("generate_document")) {
     notes.push(
-      "Where the skill says to build the document with python-docx, run a script, save a .docx, or present or deliver the file, call generate_document instead; it is the only way to produce a Word file here (there is no shell, file system, or code execution). Put the complete document text in its spec, and carry the skill's formatting rules (font, spacing, caption layout, headings, page breaks, signature and certificate pages) into the spec's fields.",
+      "Where the skill says to build the document with python-docx, run a script, save a .docx, or present or deliver the file, call generate_document instead; it is the only way to build a new Word file here (there is no shell, file system, or code execution). Put the complete document text in its spec, and carry the skill's formatting rules (font, spacing, caption layout, headings, page breaks, signature and certificate pages) into the spec's fields.",
       "Each generate_document call saves a new document on the matter. Build the whole document in one call, and call again only to fix a problem you found. Name the final document_id in your report; never paste the document's text into the report."
+    );
+  }
+  if (has("make_corrected_copy")) {
+    notes.push(
+      "Where the skill says to open the author's own Word or text file, apply the specific text substitutions and save it (with tracked changes when asked), or to return a corrected copy of pasted text, call make_corrected_copy: it changes only the text of each fix and keeps everything else in the file as it was. Never rebuild such a source with generate_document; generate_document is for a new document, such as the corrected copy of a PDF or a scan."
+    );
+  }
+  if (has("fill_pdf_form") || has("fill_uscis_form_pdf")) {
+    notes.push(
+      "Where the skill says to fill a government form PDF (for example with the pdf skill), use the form tools: " +
+        (has("fill_uscis_form_pdf")
+          ? "fill_uscis_form_pdf with action inspect on the blank form, then action fill from your answer table"
+          : "list_pdf_form_fields on the blank form, then fill_pdf_form from your answer table") +
+        ". They are the only way to produce a filled form here; never draft a government form as a Word document with generate_document. If no blank form can be had, deliver the answer table and say the PDF fill is pending."
+    );
+  }
+  if (params.toolNames.some((name) => /^load_\w+_skill$/.test(name))) {
+    notes.push(
+      "Where the skill says to invoke another firm skill or hand your output to one (a companion step or a QA gate), call the matching load_..._skill tool, carry out that skill's step in this run under the instructions it returns, and put its result where your report asks for it."
     );
   }
   if (has("render_and_qa_docx")) {
     notes.push(
-      "Where the skill says to convert the document to PDF and look at every page, or to verify the file before delivering it, call render_and_qa_docx with the document_id and check what it shows."
+      "Where the skill says to convert the document to PDF and look at every page, or to verify the file before delivering it, call render_and_qa_docx with the document_id and check what it shows. It also renders a Word document already on the matter, by the document_id the document inventory gives it."
     );
   }
   if (params.webSearch || params.webFetch) {
@@ -205,7 +224,13 @@ type Matter = typeof matters.$inferSelect;
 export function buildUserContext(
   matter: Matter,
   documentInventory: DocumentInventoryEntry[],
-  attorneyNote?: string | null
+  attorneyNote: string | null | undefined,
+  /**
+   * The UTC calendar date the run started (YYYY-MM-DD). Skills date letters
+   * and count deadline margins from it; it sits here, in the first message,
+   * not in the system prompt, so the cached system prompt stays unchanged.
+   */
+  runDate: string
 ): string {
   const lines: string[] = [];
 
@@ -214,6 +239,9 @@ export function buildUserContext(
   }
 
   lines.push(`## Matter`);
+  lines.push(
+    `- Date of this run: ${runDate} (UTC; in U.S. time zones the local date is one day earlier from the evening until midnight)`
+  );
   lines.push(`- Case type: ${matter.caseType}`);
   lines.push(`- Status: ${matter.status}`);
   if (matter.venue) lines.push(`- Venue: ${matter.venue}`);
@@ -232,7 +260,8 @@ export function buildUserContext(
   lines.push("## Documents");
   lines.push(
     `This matter has ${documentInventory.length} document${documentInventory.length === 1 ? "" : "s"}, numbered in upload order. ` +
-      "The ones provided to you appear above this message, each introduced by its label. Cite documents by file name."
+      "The ones provided to you appear above this message, each introduced by its label. Cite documents by file name. " +
+      "A tool that takes a document_id takes the one listed here."
   );
   lines.push("");
   for (const entry of documentInventory) {
@@ -264,7 +293,7 @@ export function buildUserContext(
 }
 
 function inventoryLine(entry: DocumentInventoryEntry): string {
-  const name = `Document ${entry.index}: "${entry.fileName}" (${entry.type.replace(/_/g, " ")}, version ${entry.version})`;
+  const name = `Document ${entry.index}: "${entry.fileName}" (${entry.type.replace(/_/g, " ")}, version ${entry.version}, document_id ${entry.documentId})`;
   switch (entry.disposition) {
     case "pdf":
       return `${name}: attached above as a PDF${entry.pages ? ` of ${entry.pages} page${entry.pages === 1 ? "" : "s"}` : ""}; read it directly.`;

@@ -20,7 +20,8 @@ const authoritySchema = z.object({
 
 // Items 10-12: SKILL.md Section 6, "an answer table and a filled PDF" per
 // form. The answer table is the source of truth; the PDF is filled from it
-// with fill_pdf_form, only from a current blank fillable PDF on the matter.
+// with fill_pdf_form, from a blank the attorney uploaded to the matter or the
+// current one the tool downloads from the form's uscis.gov page (6.1).
 const formAnswerTableAndPdfSchema = z.object({
   editionUsed: z
     .string()
@@ -39,7 +40,9 @@ const formAnswerTableAndPdfSchema = z.object({
   blankFormDocument: z
     .string()
     .optional()
-    .describe("The matter document (file name) the PDF was filled from, when one was"),
+    .describe(
+      "The blank form the PDF was filled from, as fill_pdf_form reported its source: the matter document's file name, or the uscis.gov PDF URL; omitted when no PDF was filled"
+    ),
   generatedFilledPdfDocumentId: z
     .string()
     .describe("document_id returned by fill_pdf_form for the final filled PDF; empty when the PDF fill is pending"),
@@ -523,9 +526,13 @@ export const vawaPacketBuild = defineSkill({
   // of 21, Section 3.10's EOIR-posture flag, an I-485 that cannot be filed
   // yet, a declaration, cover letter or form PDF that was not built, a QA
   // gate that did not run as the firm's skill, the review's escalations and
-  // a DO NOT FILE verdict, and the blocking master action checklist items.
-  // After an out-of-scope stop the documents, forms and QA gates were never
-  // due, so their absence is not flagged.
+  // a DO NOT FILE verdict, a built form whose edition was not confirmed
+  // current in the run (Section 2: "A superseded edition gets rejected"),
+  // every [VERIFY CITE] authority in the cover letter or memo (Hard Rule 3),
+  // a built memo (Step 9: "flag every citation for verification"), and the
+  // blocking master action checklist items. After an out-of-scope stop the
+  // documents, forms and QA gates were never due, so their absence is not
+  // flagged.
   extractEscalationFlags: (output) => {
     const flags: string[] = output.safetyConflictAnd1367Flags.map((f) => `${f.type} FLAG: ${f.detail}`);
     const snapshot = output.packetSnapshot;
@@ -569,9 +576,30 @@ export const vawaPacketBuild = defineSkill({
         ["I-765", output.formI765AnswerTableAndFilledPdf],
       ] as const;
       for (const [form, item] of forms) {
-        if (snapshot.formsBuilt.includes(form) && !item.generatedFilledPdfDocumentId) {
-          flags.push(`Form ${form} PDF fill pending: ${item.pdfFillNote}`);
+        if (!snapshot.formsBuilt.includes(form)) continue;
+        if (!item.generatedFilledPdfDocumentId) flags.push(`Form ${form} PDF fill pending: ${item.pdfFillNote}`);
+        if (!item.editionVerified) {
+          flags.push(
+            `[ATTORNEY: VERIFY] Form ${form} edition ${item.editionUsed || "(none recorded)"} was not confirmed current on uscis.gov in this run; a superseded edition gets rejected (SKILL.md Section 2)`
+          );
         }
+      }
+    }
+    // Hard Rule 3: authority neither in Section 3 nor retrieved in the run is
+    // [VERIFY CITE]; the cover letter goes to USCIS with the packet.
+    const memo = output.legalSupportMemo;
+    const unverified = [...output.coverLetter.authoritiesCited, ...(memo?.authorities ?? [])].filter((a) => !a.verified);
+    if (unverified.length > 0) {
+      flags.push(
+        `[VERIFY CITE] ${unverified.length} citation(s) not from SKILL.md Section 3 or retrieved in this run: ${[...new Set(unverified.map((a) => a.citation))].join("; ")}. Confirm each before filing`
+      );
+    }
+    if (memo) {
+      if (!memo.generatedLegalMemoDocumentId) flags.push("The legal support memo was planned but not generated");
+      if (memo.authorities.length > 0) {
+        flags.push(
+          `Legal support memo: verify all ${memo.authorities.length} of its citations before relying on it, verified in this run or not (SKILL.md Section 4 Step 9)`
+        );
       }
     }
     const qa = output.vawaPacketReviewAndOrthographyCheckReports;
@@ -604,8 +632,10 @@ export const vawaPacketBuild = defineSkill({
   // render_and_qa_docx: the declaration, affidavit templates, cover letter
   // and legal memo. list_pdf_form_fields_vawa and fill_pdf_form_vawa (the
   // model sees list_pdf_form_fields and fill_pdf_form): Section 6, the
-  // filled I-360, I-485 and I-765 from the current blank forms uploaded to
-  // the matter (render_and_qa_docx shows the filled pages). The two
+  // filled I-360, I-485 and I-765, from a blank the attorney uploaded or the
+  // current form downloaded from uscis.gov and scanned with ClamAV (6.1), with
+  // the preparer and firm details filled from the firm identity
+  // (render_and_qa_docx shows the filled pages). The two
   // load_qa_gate_skill_* keys are Section 4 Step 10's QA gates
   // (tools/vawa-packet-build.ts).
   tools: [
@@ -638,6 +668,6 @@ export const vawaPacketBuild = defineSkill({
   maxIterations: 40,
   needsNote: true,
   notePlaceholder:
-    "Case note for Build VAWA packet (optional): which forms to build (I-360 alone, or with I-485 and I-765), the mailing method (courier or USPS), the client's safe mailing address, the intended filing date, any current safety concern, and interview facts not in the uploaded documents. Upload the current blank fillable I-360, I-485 and I-765 PDFs to the matter to have them filled.",
+    "Case note for Build VAWA packet (optional): which forms to build (I-360 alone, or with I-485 and I-765), the mailing method (courier or USPS), the client's safe mailing address, the intended filing date, any current safety concern, and interview facts not in the uploaded documents. To have specific blank I-360, I-485 or I-765 PDFs filled, upload them to the matter; otherwise the current editions are taken from uscis.gov.",
   applicableCaseTypes: ["vawa"],
 });

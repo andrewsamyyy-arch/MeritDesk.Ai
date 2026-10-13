@@ -264,16 +264,42 @@ itself; never list it. Keys available today:
 
 | Key | Model sees it as | What it does | Needs on the worker |
 |-----|------------------|--------------|---------------------|
-| `fetch_uscis_page` | `fetch_uscis_page` | Fetches an https page on uscis.gov, justice.gov (EOIR), or travel.state.gov and returns its text. Every call is written to the run's verification log by the app, not the model. | network |
-| `generate_document` | `generate_document` | The generic, firm-neutral Word builder. Input `{ file_name, spec }`; the spec (`documentSpecSchema` in `src/services/skill-runner/document-spec.ts`) has a title, optional counsel block, court heading lines, caption (simple lines, or a two-column "In the Matter of" table), sections with headings and blocks (`paragraph` with style body / quote / indented, `numbered` with `start`, `bulleted`, `table`, `page_break`, `signature`, `spacer`), footer text, font, size, line spacing, page numbers, a confidentiality banner, and a `plain_ascii` gate. Defaults: Times New Roman 12, 1 inch margins, justified body, 0.5 inch first-line indent, centered page numbers. Inline `**bold**`, `*italic*`, `__underline__`. Runs `src/services/docx-generator/templates/make_document.py`, stores the .docx on the matter as a `generated_draft` document, renders page images, and returns the document_id. Use it for every drafting skill that has no generator script of its own. | python3 + python-docx, soffice, pdftoppm |
+| `build_fee_packet` | `build_fee_packet` | Runs `src/services/docx-generator/templates/asylum-fee-proof-packet/fee_packet.py` (the multi-tenant copy of the skill's `scripts/fee_packet.py`, CLI `read` / `build`): reads the receipt, refuses a config whose A-number, tracking ID, payment date, amount or fee kind differs from it, then builds the filing-ready PDF and the editable Word file from the receipt and order PDFs on the matter (malware-clean only, named by document id or file name), with the counsel block and signer filled server-side from the firm identity (2.8) and the signature from `getSignerSignature` (else `/s/`; `wet_signature` leaves it blank). Stores both as `generated_draft` documents (`firm_signature.applied` recorded for each when the image is used) and returns both ids plus the script's report. asylum-fee-proof-packet only. | python3 + python-docx, pdfplumber, Pillow, numpy, reportlab; soffice, pdftoppm, qpdf |
+| `fetch_ecfr_section` | `fetch_ecfr_section` | The current text of one CFR section, read through the eCFR's versioner API (www.ecfr.gov/api/versioner/v1 only; the eCFR's web pages turn automated clients away). Every call is written to the run's verification log. | network |
+| `fetch_uscis_page` | `fetch_uscis_page` | Fetches an https page on uscis.gov, justice.gov (EOIR), or travel.state.gov and returns its text (HTML and plain text only; PDFs are refused, `web_fetch` reads them). Every call is written to the run's verification log by the app, not the model. | network |
+| `fill_pdf_form_packet_build` | `fill_pdf_form` | Fills the blank fillable I-589 with `templates/packet-build/pdf_form.py`: the attorney's upload (clean, read at its scanned version), otherwise the current form linked from https://www.uscis.gov/i-589, downloaded (logged with its hash) and scanned with ClamAV before use. Every entry is checked against the form before anything is written; signature fields are never filled; the form stays fillable. Part E preparer values come from the firm identity (`preparer.fields`), and typed firm or roster details are refused. Stores the filled PDF as a `generated_draft` with page images for `render_and_qa_docx`. packet-build only. | python3 + pypdf, pdftoppm, clamscan, network (uscis.gov) |
+| `fill_pdf_form_vawa` | `fill_pdf_form` | The same for the blank I-360, I-485 or I-765 (`templates/vawa-packet-build/pdf_form.py`; download from that form's uscis.gov page). Preparer and firm details are `firm_values` the server fills from the firm identity; bracketed flags, non-ASCII text, signature and date-of-signature fields are refused. vawa-packet-build only. | (as above) |
+| `fill_uscis_form_pdf_i90` | `fill_uscis_form_pdf` | `action: "inspect"` then `"fill"` on the official fillable I-90 or G-28 (`templates/i90-packet-build/fill_uscis_form.py`), from uscis.gov (downloaded, logged and ClamAV-scanned as above) or a clean upload. Representative and preparer fields take a `firm_value` the server fills from the firm identity; typed firm or roster details are refused; signature fields are never filled. i90-packet-build only. | (as above) |
+| `generate_document` | `generate_document` | The generic, firm-neutral Word builder. Input `{ file_name, spec }`; the spec (`documentSpecSchema` in `src/services/skill-runner/document-spec.ts`) has a title, the firm's letterhead (`firm_letterhead: true`, filled server-side from the firm identity, never typed), optional counsel block with `top_right_lines` level with it (a detention status), court heading lines, caption (simple lines, or a two-column "In the Matter of" table) and `after_caption_lines` (judge and hearing), sections with headings, `page_break_before` and `repeat_caption` (a brief's first text page after its cover), and blocks (`paragraph` with style body / quote / indented and an optional `first_line_indent`, `numbered` with `start`, `bulleted`, `table`, `page_break`, `signature`, `spacer`), footer text, font, size, line spacing, page numbers, a confidentiality banner, a `plain_ascii` gate, and a `forbid_typographic_punctuation` gate (dashes and curly quotes only, so a section sign passes). Defaults: Times New Roman 12, 1 inch margins, justified body, 0.5 inch first-line indent, centered page numbers. Inline `**bold**`, `*italic*`, `__underline__`. Runs `src/services/docx-generator/templates/make_document.py`, stores the .docx on the matter as a `generated_draft` document, renders page images, and returns the document_id. Use it for every drafting skill that has no generator script of its own. | python3 + python-docx, soffice, pdftoppm |
+| `generate_docx_eoir_pleadings` | `generate_docx` | Runs `src/services/docx-generator/templates/eoir-written-pleadings/make_pleadings.py` (the multi-tenant copy of the generator embedded in the skill's SKILL.md) on the Step 4 config the model writes; the counsel block, the signature block and the name in the certificate of service are filled server-side from the firm identity (2.8). The signature line is the firm's bare line for ink by default; `apply_signature: true` (only when the attorney's note asks) puts the signer's image from `getSignerSignature`, else `/s/`. Stores the .docx as "Written Pleadings - <Surname>.docx" and renders page images. eoir-written-pleadings only. | python3 + python-docx, soffice, pdftoppm |
 | `generate_docx_i130` | `generate_docx` | Runs `src/services/docx-generator/templates/i130-expedite/make_expedite_letter.py` (the multi-tenant copy of the skill's `assets/make_expedite_letter.py`) on the letter content the model writes, with the letterhead and signer filled in server-side from the firm identity (2.8), stores the .docx as a matter document, renders page images. i130-expedite-build only. | (as above) |
-| `render_and_qa_docx` | `render_and_qa_docx` | Returns page images (at most 20 per call; `first_page` / `last_page` for more) of a document generated earlier in the run, or of any malware-clean Word document already on the matter. Use with a generator key, or alone in a review skill that must see a Word file's layout. | soffice, pdftoppm |
+| `list_pdf_form_fields_packet_build` | `list_pdf_form_fields` | Lists the blank I-589's fields (qualified name, type, page, tooltip, limits, states, options) and the edition printed on it, from the same sources as `fill_pdf_form_packet_build` (the run reuses a download). packet-build only. | python3 + pypdf, clamscan, network (uscis.gov) |
+| `list_pdf_form_fields_vawa` | `list_pdf_form_fields` | The same for the blank I-360, I-485 or I-765. vawa-packet-build only. | (as above) |
+| `load_companion_skill_packet_build` | `load_companion_skill` | Returns the latest seeded SKILL.md (and any references that differ from the build's own) of claim-evaluation, declaration-draft, country-conditions-research, evidence-organizer, brief-draft or packet-review, for the build step packet-build's Build order says to invoke it in (`tools/companion-skills.ts`). | database |
+| `load_motion_references_legal_argument_research` | `load_motion_references` | Returns the reference files of eoir-motion-self-review (motion-elements.md, icpm-mechanics.md) and eoir-filing-compliance (icpm-checklist.md, bia-checklist.md) that legal-argument-research's `references/eoir-motions.md` points to, as each skill's latest seeded version stores them, with notes that keep every authority in them unverified until retrieved. | database |
+| `load_qa_gate_skill_asylum_interview_prep` | `load_qa_gate_skill` | Returns asylum-interview-prep-review's latest seeded SKILL.md (version and content hash in the result), so the build's "Then run the QA gate" step runs under the review skill's own text in the same run (`createQaGateSkillTool` in `tools/companion-skills.ts`). asylum-interview-prep-build only. | database |
+| `load_qa_gate_skill_i90_packet_review` | `load_qa_gate_skill` | The same for i90-packet-review (i90-packet-build's SECTION 8 QA gate). | database |
+| `load_qa_gate_skill_orthography_check` | `load_orthography_check_skill` | The same for orthography-check (vawa-packet-build's Step 10 orthography pass). | database |
+| `load_qa_gate_skill_vawa_packet_review` | `load_vawa_packet_review_skill` | The same for vawa-packet-review (vawa-packet-build's Step 10 QA gate). | database |
+| `make_corrected_copy_orthography` | `make_corrected_copy` | orthography-check's corrected copy. Applies the run's certain fixes to the author's own file in place: a clean Word document on the matter (`templates/orthography-check/apply_corrections.py` changes only the text of each fix, directly or as tracked changes by "Orthography check", then the copy is rendered for `render_and_qa_docx`), a clean text file (same encoding and extension), or text pasted into the case note (.txt). The source is "Document N" (its label's number), its file name, or its id; a file name shared by two clean documents is refused with each one's number. If any fix cannot be located exactly, nothing is saved. orthography-check only. | python3 + python-docx, soffice, pdftoppm (Word sources) |
+| `render_and_qa_docx` | `render_and_qa_docx` | Returns page images (at most 20 per call; `first_page` / `last_page` for more) of a document generated earlier in the run (a Word file, or a PDF a form or packet tool produced), or of any malware-clean Word document already on the matter, by the `document_id` the run's document inventory lists. Use with a generator key, or alone in a review skill that must see a Word file's layout. | soffice, pdftoppm |
 
 Use `fetch_uscis_page` for any skill whose SKILL.md has a run-time
 verification step against those sites (EOIR practice manual pages live on
-justice.gov and are covered). For anything wider (country conditions,
-case law), give the skill the server-side web tools (2.4), not a broader
-fetch tool.
+justice.gov and are covered), and `fetch_ecfr_section` for a step that
+checks a regulation's current text. For anything wider (country conditions,
+case law, PDFs such as decisions and fee rules), give the skill the
+server-side web tools (2.4), not a broader fetch tool.
+
+Where a SKILL.md says to run another firm skill as one of its steps (a QA
+gate over its own output, or a companion for one build step), do not chain
+runs: give it a loader built with `createQaGateSkillTool` in
+`src/services/skill-runner/tools/companion-skills.ts` (one key per
+build/review pair, as the `load_qa_gate_skill_*` keys above). It returns
+the other skill's latest seeded SKILL.md, and the model performs that step
+in the same run and puts its result in its own report. The other skill
+must be registered and seeded; until it is, the tool returns an error and
+the model performs the step from its own SKILL.md and flags it.
 
 A skill whose SKILL.md says to "build the .docx with python-docx", "save the
 file", "convert to PDF and look at every page", or "present the file" needs
@@ -345,10 +371,15 @@ Adding a new tool (only when the skill needs one that does not exist):
 Do not add a tool for reading the matter's uploads. Every run's first
 message already carries them (`src/services/skill-runner/document-input.ts`):
 PDFs and images natively, other files as extracted text, each labeled with
-its file name, plus an inventory that marks anything left out as NOT
-REVIEWED or EXCLUDED and tells the model to report those as not reviewed. A
-schema with a field for missing evidence, open items, or review limits gives
-the model a place to put them.
+its file name, plus an inventory that gives each document's `document_id`
+(the id `render_and_qa_docx` and the other tools that take a matter document
+accept), marks anything left out as NOT REVIEWED or EXCLUDED, and tells the
+model to report those as not reviewed. A schema with a field for missing
+evidence, open items, or review limits gives the model a place to put them.
+A tool that reads a matter document itself (a form filler, a packet
+builder) reads it through `withTenantContext` with the tenant and matter
+filters, only when its `malware_scan_status` is `clean`, and at its scanned
+`s3_version_id`.
 
 Python, LibreOffice, and pdftoppm exist only on the worker image
 (`Dockerfile.worker`). On a dev machine without them the generator tool
@@ -441,17 +472,25 @@ message if either is out of range.
 ### 2.6 What the runner adds around the SKILL.md
 
 The system prompt is SKILL.md, then the bundled references, then (only for
-skills with `generate_document`, `render_and_qa_docx`, or server tools) a
-short "How this app runs the skill" section, then the practice profile, then
-the FIRM IDENTITY section (2.8).
+skills with `generate_document`, `render_and_qa_docx`, `make_corrected_copy`,
+a form tool, a skill loader, or server tools) a short "How this app runs the
+skill" section, then the practice profile, then the FIRM IDENTITY section
+(2.8).
 That section maps the SKILL.md's desktop instructions onto the app's tools
 (python-docx and "present the file" become `generate_document`, "convert to
-PDF and look at every page" becomes `render_and_qa_docx`) and states the web
-rules in 2.4. It depends only on the skill's configuration, so the system
-prompt is identical across runs and stays cached. Do not repeat these
-instructions in the schema descriptions.
+PDF and look at every page" becomes `render_and_qa_docx`, editing the
+author's own file becomes `make_corrected_copy`, "fill it with the pdf
+skill" becomes the form tools, invoking another firm skill becomes its
+`load_..._skill` tool) and states the web rules in 2.4. It depends only on
+the skill's configuration, so the system prompt is identical across runs and
+stays cached. Do not repeat these instructions in the schema descriptions.
 
 Other runner behavior a schema can rely on:
+
+- The first message's matter section states the date of the run (UTC), so
+  a field that needs today's date (a letter date, a deadline margin) can
+  take it from "the date of this run in the matter context" instead of
+  asking the attorney for it.
 
 - `submit_report` is accepted only as the only tool call in its turn, after
   every other tool call has returned; a parallel submission is answered with
@@ -653,6 +692,17 @@ person's name or signature, on a document.
    from `completeSpec`'s `inTransaction` hook, which runs in the transaction
    that stores the generated document.
 
+The same rule covers the app's other tools that print firm details.
+`build_fee_packet` and `generate_docx_eoir_pleadings` fill their counsel and
+signature blocks as above (adapted copies of the firm's scripts under
+`templates/`). `generate_document` prints a letterhead only through
+`firm_letterhead: true`, which the tool fills from the firm identity (the
+spec has no letterhead field the model could set). The PDF form tools fill
+preparer and representative fields from a server-resolved `firm_value` (or
+`preparer.fields`), refuse a typed value that carries the firm's or a
+roster member's name, bar number, EOIR ID, email or phone, and never fill a
+signature field.
+
 Signature images are PNG or JPEG, at most 512 KB and 2400 x 1200 px. They
 are uploaded through a Server Action (never a presigned PUT), checked from
 their content and re-serialized without metadata
@@ -788,7 +838,7 @@ code schema, so this only affects the `output_json_schema` audit column.
 ## 6. Verify
 
 ```bash
-npx tsc --noEmit -p .
+npm run typecheck   # next typegen && tsc --noEmit
 npx eslint src
 LC_ALL=C grep -rlE $'\xc3\x82|\xc3\xa2\xe2\x82\xac' skills-content   # must print nothing
 ```
@@ -809,42 +859,83 @@ readSkillContent(skill.name).then((c) =>
 Finally, with the app and `npm run worker` running, open a matter, run the
 skill, and expand the completed run.
 
-## 7. Skills in `skills-content/` that are not wired yet
+## 7. Which skills are wired
 
-All 29 firm skills are in `skills-content/`. Wired today:
-aos-packet-review, claim-evaluation, i130-expedite-build, packet-review,
-vawa-packet-review. Notes for the rest. Any skill below whose deliverable is
-a Word document (bench-memo, direct-exam, closing-statement, the packet
-builds, the interview prep build) uses `generate_document` +
-`render_and_qa_docx` unless a row says otherwise, with `maxTokens: 128_000`
-when the document is long. Every skill below that names the original firm
-(descriptions, letterhead, signature blocks, examples) gets the tenant's
-details from the FIRM IDENTITY section (2.8) with no module change; only a
-firm-specific generator script needs the server-side fill:
+All 29 firm skills are in `skills-content/`. 26 are wired as matter skills:
+each has a module in `src/services/skill-runner/skills/`, an entry in
+`skills/index.ts`, and a dedicated view in `views/`. The other 3 are not
+matter skills, by design (end of this section). Every skill that names the
+original firm gets the tenant's details from the FIRM IDENTITY section (2.8)
+with no module change; the firm scripts that hard-code the firm
+(i130-expedite-build, asylum-fee-proof-packet, eoir-written-pleadings) run as
+adapted copies under `src/services/docx-generator/templates/`, with the firm
+and signer filled server-side.
 
-| Skill | Plugin | Bundled | Output section | Notes |
-|-------|--------|---------|----------------|-------|
-| asylum-fee-proof-packet | EOIR | references, scripts/fee_packet.py | Steps 4-6 (config, check, deliver) | Needs a generator tool around `fee_packet.py`, whose CLI is `fee_packet.py read <receipt>` / `fee_packet.py build <config.json>` (wrap it). Needs `pdfplumber` and `Pillow` in requirements.txt. The script hard-codes the original firm (its `FIRM` dict, the signer and the `/s/` line), and its default "image" mode uses that firm's signature (`assets/signature.png`, deliberately not in the repo): wrap an adapted copy under `src/services/docx-generator/templates/asylum-fee-proof-packet/` that reads the firm and signer from its config, filled server-side by `completeSpec`, with the signature from `getSignerSignature` (2.8). The script also probes a Cowork-only `/sessions/*/mnt/...` LibreOffice helper as a fallback; harmless on the worker. |
-| asylum-interview-prep-build | USCIS | references | "Output" | asylum category. |
-| asylum-interview-prep-review | USCIS | references | "Report format" | asylum category. |
-| asylum-merits-brief | EOIR | references | Steps 4-5 (Word document, cover note) | Produces a full brief: `tools: ["generate_document", "render_and_qa_docx"]`, `maxTokens: 128_000`; `references/house-style.md` "Word formatting specification" maps onto the spec (caption `left`/`right` with the section-mark `divider`, `line_spacing: 2`, `number_first_page: false` for the cover). The schema carries the document id plus the self-review items, not the brief text. |
-| bench-memo | EOIR | none | "Deliverables" | |
-| brief-draft | shared | none | "Output format" | Long-form draft: `generate_document` + `render_and_qa_docx`, `maxTokens: 128_000`; see rule 2.1.9. |
-| closing-statement | USCIS | none | "8. Deliverables" | |
-| cold-start-interview | shared | none | none | Interactive setup of PRACTICE_PROFILE.md; the app's Practice Profile pages replace it. Do not wire as a matter skill. |
-| country-conditions-research | shared | none | "Output format" | research kind. `serverTools: ["web_search", "web_fetch"]` (2.4), `maxIterations` about 24; sources carry `url` and `retrievedAt` (2.7 has this skill as the research example). Accepted sources come from the practice profile, so no hard-coded domain list. |
-| customize | shared | none | none | Edits one profile field; replaced by the Practice Profile editor. Do not wire. |
-| declaration-draft | shared | none | "Output format" | Long-form draft: `generate_document` + `render_and_qa_docx`, `maxTokens: 128_000` (2.7 has this skill as the drafting example). |
-| declaration-draft-concise | shared | none | "Output format" | As declaration-draft; the 6-page cap is checked with `render_and_qa_docx`. |
-| direct-exam | EOIR | none | "Deliverables" | |
-| eoir-filing-compliance | EOIR | references | "Step 5: Report" template | Run-time check against the live practice manual: use `fetch_uscis_page` (justice.gov). |
-| eoir-motion-self-review | EOIR | references | "7. Write the report" template | BLOCKING / SHOULD-FIX / OPTIONAL / VERIFY / VERDICT tiers. |
-| eoir-weekly-update | EOIR | references (scripts not copied: machine-specific paths) | "Step 6. Summary and delivery" | Not a matter skill: the source for the scheduled legal-update monitoring feature. |
-| eoir-written-pleadings | EOIR | none | Steps 4-6 | The generator script is embedded in SKILL.md ("Generator script (save as make_pleadings.py)"); extracting it to `scripts/` is a firm-content change. It hard-codes the original firm's counsel block and signer (its `FIRM` dict), so a generator built from it is an adapted copy under `src/services/docx-generator/templates/` with the firm filled server-side (2.8). |
-| evidence-organizer | shared | none | "Output format" | |
-| i90-packet-build | USCIS | none | "SECTION 7. DELIVERABLES" | |
-| i90-packet-review | USCIS | none | "Report format" | |
-| legal-argument-research | EOIR | references | "Report format" | research kind. `serverTools: ["web_search", "web_fetch"]` for retrieving authority; citation objects add `url` (rule 2.1.6) so the matter page can match them against the run's log. |
-| orthography-check | shared | references | "Report structure" template | general category. |
-| packet-build | shared | references | "Output format" | |
-| vawa-packet-build | USCIS | none | "SECTION 7. OUTPUT" | |
+Limits not listed are the defaults (`maxTokens` 64000, `maxIterations` 12).
+Every skill except aos-packet-review, claim-evaluation, packet-review and
+vawa-packet-review has a case note (`needsNote`).
+
+| Skill | Kind, category | Output section mirrored | Tools; server tools | Notes |
+|-------|----------------|-------------------------|---------------------|-------|
+| aos-packet-review | review, uscis | "Report format", items 1-11 | none | |
+| asylum-fee-proof-packet | build, eoir | Steps 4-6 (config, check, deliver) | `build_fee_packet`, `render_and_qa_docx` | Both deliverables (filing PDF and Word file) come only from the firm's script; the report carries both ids. The receipt cross-check refuses a config that disagrees with the receipt. Worker needs qpdf and the Python packages in requirements.txt. `maxIterations` 16. |
+| asylum-interview-prep-build | build, asylum | "Output", items 1-5, plus the QA gate's report | `fetch_uscis_page`, `generate_document`, `render_and_qa_docx`, `load_qa_gate_skill_asylum_interview_prep` | The QA gate runs asylum-interview-prep-review's text in the same run. `maxTokens` 128000, `maxIterations` 20. |
+| asylum-interview-prep-review | review, asylum | "Report format", items 1-10 | none | No live checks: the skill bars research outside the record. A Word draft is read as text, so heading-style and numbering rules land under UNVERIFIED; `render_and_qa_docx` could now be added (the inventory prints document ids). |
+| asylum-merits-brief | build, eoir | Steps 4-5 (Word document, cover note) | `fetch_uscis_page`, `generate_document`, `render_and_qa_docx` | The spec covers the house style: `top_right_lines` (detention status) and `after_caption_lines` (judge, hearing) on the cover, `repeat_caption` on the first text page. `fetch_uscis_page` checks the authority bank's BIA entries on their justice.gov listing pages; its court of appeals entries stay with the attorney. `maxTokens` 128000, `maxIterations` 20. |
+| bench-memo | build, eoir | "Deliverables", items 1-4 | `generate_document`, `render_and_qa_docx`; `web_search`, `web_fetch` (`maxContentTokens` 10000) | The web tools verify the citation table (an unverified citation is Blocking in the skill's self check). `maxIterations` 24. |
+| brief-draft | build, asylum | "Output format" (brief, attorney checklist) | `generate_document`, `render_and_qa_docx` | No retrieval: authority stays a [CITE] placeholder or unverified, as the skill requires. `maxTokens` 128000, `maxIterations` 16. |
+| claim-evaluation | review, asylum | "Output format", items 1-5 | none | |
+| closing-statement | build, asylum | "8. Deliverables", items 1-5 | `fetch_uscis_page`, `generate_document`, `render_and_qa_docx` | The spec covers the letter: `firm_letterhead`, flush-left blocks with `first_line_indent` 0, and `forbid_typographic_punctuation` (the letter needs a section sign, so not `plain_ascii`). `fetch_uscis_page` for a non-Houston asylum office address. `maxTokens` 128000, `maxIterations` 18. |
+| country-conditions-research | research, asylum | "Output format", items 1-5 | `web_search`, `web_fetch` | No domain list: accepted sources come from the practice profile. `maxIterations` 24. |
+| declaration-draft | build, asylum | "Output format", items 1-3 | `generate_document`, `render_and_qa_docx` | `maxTokens` 128000, `maxIterations` 16. |
+| declaration-draft-concise | build, asylum | "Output format", items 1-3 | `generate_document`, `render_and_qa_docx` | The 6-page cap is checked from the page count `render_and_qa_docx` reports. `maxTokens` 128000, `maxIterations` 16. |
+| direct-exam | build, eoir | "Deliverables", items 1-4 | `generate_document`, `render_and_qa_docx` | Two Word files (counsel script, client practice guide) on one numbering. `maxTokens` 128000, `maxIterations` 24. |
+| eoir-filing-compliance | review, eoir | "Step 5: Report" template | `fetch_ecfr_section`, `render_and_qa_docx`; `web_search` (justice.gov/eoir, govinfo.gov), `web_fetch` (justice.gov, govinfo.gov) | No `fetch_uscis_page`: it returns 20,000 characters per call and the manual chapters Step 3 checks are longer; `web_fetch` reads them whole. `maxIterations` 20. |
+| eoir-motion-self-review | review, eoir | "7. Write the report" template | `fetch_ecfr_section`, `fetch_uscis_page`, `render_and_qa_docx`; `web_search`, `web_fetch` | `maxIterations` 20. |
+| eoir-written-pleadings | build, eoir | Steps 4-6 | `generate_docx_eoir_pleadings`, `render_and_qa_docx` | Houston Immigration Court only, as the firm's script. No ACIS lookup (not on the fetch allow list, and it would send the A-number out): the docket details come from the case note. `maxIterations` 16. |
+| evidence-organizer | build, asylum | "Output format", items 1-6 | `fetch_uscis_page`; `web_search` (justice.gov/eoir, uscis.gov), `web_fetch` (justice.gov, uscis.gov, `maxUses` 5) | Report only: item 1 is the exhibit index; no Word file. `maxIterations` 16. |
+| i130-expedite-build | build, uscis | "SECTION 7. DELIVERABLES" | `fetch_uscis_page`, `generate_docx_i130`, `render_and_qa_docx` | |
+| i90-packet-build | build, uscis | "SECTION 7. DELIVERABLES", items 1-12, plus SECTION 8 | `fetch_uscis_page`, `fill_uscis_form_pdf_i90`, `generate_document`, `render_and_qa_docx`, `load_qa_gate_skill_i90_packet_review` | `maxTokens` 128000, `maxIterations` 30. |
+| i90-packet-review | review, uscis | "Report format", items 1-13 | `fetch_uscis_page`; `web_search`, `web_fetch` (uscis.gov) | Items 4-11 may be omitted only after the scope stop. `maxIterations` 20. |
+| legal-argument-research | research, eoir | "Report format", items 1-7 | `load_motion_references_legal_argument_research`; `web_search`, `web_fetch` | `maxIterations` 30. |
+| orthography-check | review, general | "Report structure" template | `make_corrected_copy_orthography`, `generate_document`, `render_and_qa_docx` | `generate_document` only for the corrected copy of a PDF or scan; a Word or text source is corrected in place. `maxTokens` 128000, `maxIterations` 16. |
+| packet-build | build, asylum | "Output format", items 1-9 | `fetch_uscis_page`, `generate_document`, `render_and_qa_docx`, `list_pdf_form_fields_packet_build`, `fill_pdf_form_packet_build`, `load_companion_skill_packet_build`; `web_search`, `web_fetch` (`maxContentTokens` 20000) | `maxTokens` 128000, `maxIterations` 40. |
+| packet-review | review, asylum | "Report format", items 1-9 | none | |
+| vawa-packet-build | build, uscis | "SECTION 7. OUTPUT", items 1-18 | `fetch_uscis_page`, `generate_document`, `render_and_qa_docx`, `list_pdf_form_fields_vawa`, `fill_pdf_form_vawa`, `load_qa_gate_skill_vawa_packet_review`, `load_qa_gate_skill_orthography_check`; `web_search`, `web_fetch` (`maxUses` 5, `maxContentTokens` 20000) | `maxTokens` 128000, `maxIterations` 40. |
+| vawa-packet-review | review, uscis | "SECTION 4. OUTPUT FORMAT" | `fetch_uscis_page` | |
+
+Not wired, by design:
+
+- **cold-start-interview**: the interactive setup of PRACTICE_PROFILE.md.
+  The app's Practice Profile pages replace it.
+- **customize**: edits one profile field. Replaced by the Practice Profile
+  editor.
+- **eoir-weekly-update**: not a matter skill. It is the source for a future
+  scheduled legal-update monitoring feature. Its `scripts/` were not copied
+  (machine-specific paths), and its `references/update-log.md` has since
+  drifted from the plugin copy; copy it again when that feature is built.
+
+Open items that cross skills:
+
+- A run cannot read earlier runs' reports, only the matter's documents and
+  the case note. Skills whose SKILL.md says to use another skill's output
+  (bench-memo, brief-draft, declaration-draft, direct-exam, packet-build)
+  ask for it in their case-note placeholder; a generated Word document is a
+  matter document, so it does reach later runs. A shared read-only tool
+  returning the latest succeeded run of a named skill on the matter
+  (tenant- and matter-filtered, with its date) would let them follow those
+  steps as written.
+- The practice profile has no fields for "First person conventions" and
+  "Signature and interpreter blocks" (section 6 of
+  `skills-content/_shared/PRACTICE_PROFILE.template.md`). The declaration
+  skills use a standard form for them unless the firm writes them into the
+  Declaration tone setting.
+- The new Python scripts (`asylum-fee-proof-packet/fee_packet.py`,
+  `eoir-written-pleadings/make_pleadings.py`, `orthography-check/
+  apply_corrections.py` and the three PDF form fillers) have never run: no
+  Python on the machine they were written on. Smoke-test each on the worker
+  image before relying on it.
+- The uscis.gov blank-form download, its ClamAV scan, and the firm-value
+  helpers are duplicated in `tools/i90-packet-build.ts`,
+  `tools/packet-build.ts` and `tools/vawa-packet-build.ts`; a shared module
+  would remove the copies.

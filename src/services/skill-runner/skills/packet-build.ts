@@ -235,7 +235,10 @@ export const packetBuildOutputSchema = z.object({
         .string()
         .optional()
         .describe("Only when the id is empty: the clear note that the PDF fill is pending the current blank form, and what the attorney must provide"),
-      blankFormUsed: z.string().optional().describe("The blank fillable I-589 the fill used, by file name"),
+      blankFormUsed: z
+        .string()
+        .optional()
+        .describe("The blank fillable I-589 the fill used: the attorney's upload by file name, or the uscis.gov address it was downloaded from"),
       formEdition: z.object({
         editionOnForm: z.string().optional().describe("The edition date printed on the blank form used"),
         currentEditionPerUscis: z
@@ -477,8 +480,9 @@ export const packetBuild = defineSkill({
   // Step 1) and the venue's filing rules on the live practice manual
   // (step 5). generate_document + render_and_qa_docx: the declaration, the
   // exhibit index and the brief. list_pdf_form_fields_packet_build +
-  // fill_pdf_form_packet_build: the filled I-589 (tools/packet-build.ts; the
-  // model sees list_pdf_form_fields and fill_pdf_form).
+  // fill_pdf_form_packet_build: the filled I-589, from the attorney's
+  // uploaded blank or else the current one on uscis.gov (tools/
+  // packet-build.ts; the model sees list_pdf_form_fields and fill_pdf_form).
   // load_companion_skill_packet_build: the companion skills the build order
   // says to invoke when available.
   tools: [
@@ -503,6 +507,6 @@ export const packetBuild = defineSkill({
   maxIterations: 40,
   needsNote: true,
   notePlaceholder:
-    "Case note for Build asylum packet (optional): the venue (USCIS Asylum Office or Immigration Court) and which office or court, the controlling circuit, the next interview or hearing date, whether to draft a brief or Asylum Office statement, who prepared the I-589 if not the default signer, and facts from client meetings that are not in the uploaded documents. Upload the current blank fillable I-589 PDF you intend to file so it can be filled.",
+    "Case note for Build asylum packet (optional): the venue (USCIS Asylum Office or Immigration Court) and which office or court, the controlling circuit, the next interview or hearing date, whether to draft a brief or Asylum Office statement, who prepared the I-589 if not the default signer, and facts from client meetings that are not in the uploaded documents. If you have the blank fillable I-589 PDF you intend to file, upload it and it is the one filled; otherwise the current one is downloaded from the USCIS I-589 page.",
   applicableCaseTypes: ["asylum_affirmative", "asylum_defensive", "withholding_cat"],
 });

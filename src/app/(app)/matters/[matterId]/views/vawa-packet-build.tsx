@@ -1,6 +1,6 @@
 import type { ReactNode } from "react";
 import type { VawaPacketBuildOutput } from "@/services/skill-runner/skills/vawa-packet-build";
-import type { SkillViewActions } from "./types";
+import type { SkillViewProps } from "./types";
 import {
   Badge,
   BulletList,
@@ -16,10 +16,6 @@ import {
   toneClass,
   yesNo,
 } from "./primitives";
-
-// Props are SkillViewProps<"vawa-packet-build"> spelled out: the same type
-// once the skill is registered in skills/index.ts.
-type VawaPacketBuildViewProps = { output: VawaPacketBuildOutput; actions: SkillViewActions };
 
 type FormItem =
   | VawaPacketBuildOutput["formI360AnswerTableAndFilledPdf"]
@@ -396,7 +392,7 @@ function OrthographyReportView({ report }: { report: OrthographyReport }) {
   );
 }
 
-export function VawaPacketBuildView({ output, actions }: VawaPacketBuildViewProps) {
+export function VawaPacketBuildView({ output, actions }: SkillViewProps<"vawa-packet-build">) {
   const snapshot = output.packetSnapshot;
   const posture = snapshot.postureDeterminations;
   const build = snapshot.buildChangingDeterminations;

@@ -37,7 +37,9 @@ export const declarationDraftConciseOutputSchema = z.object({
       .int()
       .min(0)
       .nullable()
-      .describe("Pages in the final draft as render_and_qa_docx reported them; null if it could not be rendered"),
+      .describe(
+        "Pages in the final draft as render_and_qa_docx reported them; null if it could not be rendered. The 6-page maximum is in house format: when PRACTICE_PROFILE.md does not state the declaration's format, say in flagsForTheAttorney which format this count is in"
+      ),
     paragraphCount: z.number().int().min(0),
     sectionsInOrder: z.array(
       z.object({

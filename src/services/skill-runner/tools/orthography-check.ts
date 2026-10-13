@@ -4,10 +4,10 @@ import os from "node:os";
 import path from "node:path";
 import type Anthropic from "@anthropic-ai/sdk";
 import { z } from "zod";
-import { and, desc, eq } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 import { withTenantContext } from "@/db/client";
 import { documents, skillRuns } from "@/db/schema";
-import { createGeneratedDocument, getMatterDocument } from "@/lib/documents/service";
+import { createGeneratedDocument } from "@/lib/documents/service";
 import { detectFileKind } from "@/lib/documents/file-kind";
 import { isWordprocessingDocument } from "@/lib/documents/ooxml";
 import { getObjectBytes } from "@/lib/s3";
@@ -113,7 +113,7 @@ export const makeCorrectedCopyInputSchema = z.object({
     .string()
     .min(1)
     .describe(
-      'The document to correct: its file name exactly as its label shows it, or its document id; or "case_note" for text the attorney pasted into the case note.'
+      'The document to correct, the one whose text you checked: "Document N" with the number its label gives it (for example "Document 3"), its file name exactly as its label shows it, or its document id; or "case_note" for text the attorney pasted into the case note. When two documents share a file name, use "Document N".'
     ),
   pasted_text_from: z
     .string()
@@ -163,6 +163,9 @@ type MatterDocument = {
   version: number;
   createdAt: Date;
 };
+
+/** A matter document with the "Document N" its label gives it; null for a document this run generated. */
+type NumberedDocument = MatterDocument & { number: number | null };
 
 function forMatching(text: string): string {
   return text.replace(MATCH_EQUIVALENT_CHARS, (c) => MATCH_EQUIVALENTS[c] ?? c);
@@ -332,17 +335,15 @@ function decodeTextSource(bytes: Buffer): { text: string; encode: (text: string)
 }
 
 /**
- * One of this matter's documents, named by the model by id or by file name
- * (the run's document labels show file names, not ids). Returns an error the
- * model can act on instead of throwing.
+ * This matter's documents, each with the number the run's labels give it
+ * ("Document N of M", document-input.ts): every document, scanned or not, in
+ * upload order, ties broken by id, compared exactly as prepareDocumentInput
+ * compares them. Documents this run generated get no number: they were saved
+ * after the labels were written. Neither they nor uploads made since come
+ * before a labeled document in that order, and documents are never deleted,
+ * so a labeled document keeps its number here.
  */
-async function findMatterDocument(reference: string, ctx: ToolExecutionContext): Promise<MatterDocument | string> {
-  // The label quotes the file name; take it with or without the quotes.
-  const ref = reference.trim().replace(/^"(.*)"$/, "$1").trim();
-  if (UUID.test(ref)) {
-    const doc = await getMatterDocument(ctx.tenantId, ctx.matterId, ref);
-    return doc ?? `No document with id ${ref} is on this matter.`;
-  }
+async function numberedMatterDocuments(ctx: ToolExecutionContext): Promise<NumberedDocument[]> {
   const rows: MatterDocument[] = await withTenantContext(ctx.tenantId, (tx) =>
     tx
       .select({
@@ -357,19 +358,70 @@ async function findMatterDocument(reference: string, ctx: ToolExecutionContext):
         createdAt: documents.createdAt,
       })
       .from(documents)
-      .where(and(eq(documents.tenantId, ctx.tenantId), eq(documents.matterId, ctx.matterId), eq(documents.fileName, ref)))
-      .orderBy(desc(documents.createdAt))
+      .where(and(eq(documents.tenantId, ctx.tenantId), eq(documents.matterId, ctx.matterId)))
   );
-  if (rows.length === 0) {
-    return `No document named "${ref}" is on this matter. Give the file name exactly as the document's label shows it, or the document's id.`;
+  const ordered = rows.sort(
+    (a, b) => a.createdAt.getTime() - b.createdAt.getTime() || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0)
+  );
+  let next = 1;
+  return ordered.map((r) => ({
+    ...r,
+    number: ctx.generatedDocuments.get(r.id)?.origin === "generated" ? null : next++,
+  }));
+}
+
+/** How a result names a matter document: its label's number when it has one, and its file name. */
+function describeDocument(doc: NumberedDocument): string {
+  return doc.number === null ? `"${doc.fileName}"` : `Document ${doc.number} ("${doc.fileName}")`;
+}
+
+/**
+ * One of this matter's documents, named by the model by its label's number
+ * ("Document 3", or the whole label), by file name, or by id (the labels
+ * show numbers and file names; the inventory line also gives each document_id). Two uploads can share a file
+ * name (a revised declaration uploaded again), and their labels differ only
+ * in the number, so a name that fits more than one clean document is refused
+ * with each one's number, never resolved by guessing. Returns an error the
+ * model can act on instead of throwing.
+ */
+async function findMatterDocument(reference: string, ctx: ToolExecutionContext): Promise<NumberedDocument | string> {
+  // The label quotes the file name; take it with or without the quotes.
+  const ref = reference.trim().replace(/^"(.*)"$/, "$1").trim();
+  const all = await numberedMatterDocuments(ctx);
+
+  if (UUID.test(ref)) {
+    return all.find((d) => d.id === ref.toLowerCase()) ?? `No document with id ${ref} is on this matter.`;
   }
-  const clean = rows.filter((r) => r.malwareScanStatus === "clean");
+
+  const named = all.filter((d) => d.fileName === ref && d.number !== null);
+  // "Document 3", "Document 3 of 7", or a whole label or inventory line
+  // ('Document 3 of 7: "Declaration.docx" (...)'); not "Document 3.docx".
+  const label = /^document\s+(\d+)(?:\s+of\s+\d+)?(?:\s*:\s*([\s\S]*))?$/i.exec(ref);
+  if (label) {
+    const doc = all.find((d) => d.number === Number(label[1]));
+    if (!doc) {
+      return `No document on this matter is numbered ${label[1]}. Give "Document N" with the number of the document's own label, or its file name.`;
+    }
+    const rest = label[2]?.trim();
+    if (rest && !rest.includes(doc.fileName)) {
+      return `Document ${doc.number} on this matter is "${doc.fileName}", not the file the rest of your reference names (${shorten(rest)}). Nothing was saved. Give "Document N" with the number of the label whose text you checked.`;
+    }
+    if (named.some((d) => d.id !== doc.id)) {
+      return `"${ref}" is both a file name on this matter and Document ${doc.number}'s number. Nothing was saved. Give the whole label of the document you checked, file name included.`;
+    }
+    return doc;
+  }
+
+  if (named.length === 0) {
+    return `No document named "${ref}" is on this matter. Give "Document N" with the number of the document's label, or its file name exactly as the label shows it.`;
+  }
+  const clean = named.filter((d) => d.malwareScanStatus === "clean");
   if (clean.length === 1) return clean[0];
-  if (clean.length === 0) return rows[0]; // refused by the caller, with its scan status
+  if (clean.length === 0) return named[named.length - 1]; // refused by the caller, with its scan status
   return (
     `Several documents on this matter are named "${ref}": ` +
-    clean.map((r) => `id ${r.id} (version ${r.version}, uploaded ${r.createdAt.toISOString().slice(0, 10)})`).join("; ") +
-    ". Call make_corrected_copy again with the id of the one to use."
+    clean.map((d) => `Document ${d.number} (uploaded ${d.createdAt.toISOString().slice(0, 16).replace("T", " ")} UTC)`).join("; ") +
+    `. Nothing was saved. Call make_corrected_copy again with source set to "Document N", the number of the label whose text you checked, so the corrected copy is made from that document and no other.`
   );
 }
 
@@ -566,7 +618,7 @@ async function correctTextSource(
   };
 }
 
-async function correctWordSource(input: MakeCorrectedCopyInput, ctx: ToolExecutionContext, doc: MatterDocument, bytes: Buffer) {
+async function correctWordSource(input: MakeCorrectedCopyInput, ctx: ToolExecutionContext, doc: NumberedDocument, bytes: Buffer) {
   // Never-applicable corrections are refused here, before a sandbox is
   // started; the script checks them again with everything else.
   const early = input.corrections
@@ -603,7 +655,7 @@ async function correctWordSource(input: MakeCorrectedCopyInput, ctx: ToolExecuti
     return {
       content: /Nothing was saved/.test(message)
         ? `${message}\n${FIX_ADVICE}`
-        : `The corrected copy of "${doc.fileName}" could not be made: ${message}`,
+        : `The corrected copy of ${describeDocument(doc)} could not be made: ${message}`,
       isError: true,
     };
   }
@@ -647,7 +699,7 @@ async function correctWordSource(input: MakeCorrectedCopyInput, ctx: ToolExecuti
 
     return {
       content: [
-        `Saved the corrected copy of "${doc.fileName}" as document_id ${documentId} ("${fileName}", ${result.pageImagePaths.length} page(s)): the author's own Word file with only the text of each fix changed, ${
+        `Saved the corrected copy of ${describeDocument(doc)} as document_id ${documentId} ("${fileName}", ${result.pageImagePaths.length} page(s)): the author's own Word file with only the text of each fix changed, ${
           report.tracked_changes
             ? `each fix recorded as a tracked change by "${TRACKED_CHANGE_AUTHOR}" (${report.edits} in all)`
             : `the fixes applied directly (${report.edits} in all)`
@@ -748,7 +800,7 @@ async function executeMakeCorrectedCopy(input: unknown, ctx: ToolExecutionContex
   }
   const mime = (doc.mimeType ?? "").split(";")[0].trim().toLowerCase();
   return correctTextSource(data, ctx, {
-    label: `"${doc.fileName}"`,
+    label: describeDocument(doc),
     text: decoded.text,
     encode: decoded.encode,
     extension: textExtension(doc.fileName),
@@ -762,6 +814,7 @@ export const makeCorrectedCopyTool: SkillTool = {
     description:
       "Make the corrected copy (Workflow step 4) by applying your certain fixes to the author's own file, in its own format, and save it to the matter's documents. " +
       "Use it for a Word document (it changes only the text of each fix and keeps every other run, style, table, heading, caption and signature block, as references/file-handling.md requires; never rebuild a Word source with generate_document), for a text file, and for text pasted into the case note (source \"case_note\"). " +
+      "Where the skill says to open the author's file, apply the substitutions and save it, or to save the corrected copy of a Word or text source, this tool is how; generate_document only builds new documents. " +
       "For a PDF or a scan, which cannot be edited in place, use generate_document for a new Word copy instead. " +
       "Pass only the fixes the report lists as Fixed; flagged items stay as the author wrote them. Each fix is located in the source by its original text (curly and straight quotes, and non-breaking and ordinary spaces, match each other) and only the characters that differ are changed. " +
       "Word sources: set tracked_changes true to record each fix as a tracked change the author can accept or reject, false to apply them directly. Only the text the extracted copy you were given contains is reachable; the result lists anything else in the file (text boxes, footnotes, comments, other headers) as not checked. " +

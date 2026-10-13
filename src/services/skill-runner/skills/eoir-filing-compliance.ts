@@ -44,10 +44,13 @@ export const eoirFilingComplianceOutputSchema = z.object({
   venue: z.string().describe("The Immigration Court by name, or BIA"),
   filingType: z.string().describe("Motion (which kind), application package, evidence packet, pre-hearing brief, appeal brief, Notice of Appeal, witness list, etc."),
   manual: z.enum(["ICPM_Part_II", "BIA_PM_Part_III"]),
+  // The matter context states the run's date in UTC (prompt.ts
+  // buildUserContext): a Houston evening run reads as the next day, the safe
+  // side for a deadline margin. The attorney's note can state the local date.
   checked: z
     .string()
     .describe(
-      'Date of this check, YYYY-MM-DD: the run date the matter context gives, or else the date on a live fetch result in this run; "date not stated" when neither gives one, never an assumed date'
+      'Date of this check, YYYY-MM-DD: today\'s date as the attorney\'s note gives it, or else the "Date of this run" in the matter context (a UTC date, so it can be one day after the firm\'s local date); "date not stated" only if neither gives one, never an assumed date'
     ),
   liveManualVerification: z.object({
     status: z
@@ -103,12 +106,14 @@ export const eoirFilingComplianceOutputSchema = z.object({
         margin: z
           .string()
           .describe(
-            "Calendar days from the planned filing date (or, when none is given, the date of this check) to the due date; say it cannot be computed when neither date is known"
+            'Calendar days from the planned filing date to the due date, or, when the attorney gave none, from the date in "checked", saying which one was used; when neither date is known, say the margin cannot be computed'
           ),
         cuttingItClose: z
           .boolean()
           .nullable()
-          .describe("Whether the filing date is cutting it close (filing is receipt-based, no postmark rule); null when the margin cannot be computed"),
+          .describe(
+            'Whether the filing date is cutting it close (filing is receipt-based, no postmark rule); null whenever the margin cannot be computed, including when "checked" is "date not stated" and no planned filing date was given'
+          ),
         manualRegulationConflict: z
           .string()
           .optional()
@@ -140,10 +145,12 @@ export const eoirFilingCompliance = defineSkill({
   // The report has no flags item, so this collects what the SKILL.md treats
   // as blocking or sends to the attorney: a DO NOT FILE YET verdict, every
   // failure, a manual / regulation deadline conflict ("flag the conflict"),
-  // a deadline cutting it close, every volatile item not verified live
-  // ("say clearly ... and give the URLs for the attorney to confirm"), and
-  // every CANNOT VERIFY item ("never guess these into a PASS"). Fixes are
-  // curable and stay in the report.
+  // a deadline cutting it close or with no margin computed (no planned
+  // filing date and no date for the check, so "cutting it close" could not
+  // be tested), every volatile item not verified live ("say clearly ... and
+  // give the URLs for the attorney to confirm"), and every CANNOT VERIFY item
+  // ("never guess these into a PASS"). Fixes are curable and stay in the
+  // report.
   extractEscalationFlags: (output) => {
     const flags: string[] = [];
     if (output.verdict.label === "DO_NOT_FILE_YET") flags.push(`DO NOT FILE YET: ${output.verdict.why}`);
@@ -155,6 +162,7 @@ export const eoirFilingCompliance = defineSkill({
         flags.push(`Manual and regulation conflict on ${d.governingDeadline}: ${d.manualRegulationConflict}`);
       }
       if (d.cuttingItClose) flags.push(`Cutting it close: ${d.governingDeadline} (margin: ${d.margin})`);
+      if (d.cuttingItClose === null) flags.push(`Margin to the deadline not computed: ${d.governingDeadline} (${d.margin})`);
     }
     const unverified = output.liveManualVerification.volatileItems.filter((v) => !v.verified);
     for (const v of unverified) flags.push(`Not verified against the live source: ${v.item}. Confirm at ${v.url}`);
@@ -170,11 +178,13 @@ export const eoirFilingCompliance = defineSkill({
   // check of 8 CFR 1003.38 and 1003.3. The eCFR's web pages send automated
   // clients to a "Request Access" page instead of the regulation, and a
   // fetch that lands on it still comes back as a successful one; the tool
-  // reads the section through the eCFR's API. render_and_qa_docx shows a
-  // Word draft's pages, since the format checks (pagination, cover page,
-  // spacing, signatures) cannot be made from extracted text; PDFs already
-  // reach the model as pages. To open an uploaded draft it needs the
-  // document id the inventory prints for each document (prompt.ts).
+  // reads the section through the eCFR's API.
+  // render_and_qa_docx shows the pages of a filing uploaded as Word (PDFs
+  // already reach the model as pages), by the document_id the inventory
+  // prints (prompt.ts inventoryLine), so a Word filing's format items
+  // (pagination, cover page, spacing, signatures) can be checked rather than
+  // coming back CANNOT VERIFY. It reserves RESERVED_TOOL_IMAGE_SLOTS of the
+  // matter's native images (run.ts).
   // No fetch_uscis_page, although docs/ADDING_A_SKILL.md section 7 names it:
   // it returns only the first 20,000 characters of a page's text, without
   // saying so, and the manual chapters Step 3 checks are longer (ICPM 2.1's
@@ -192,13 +202,14 @@ export const eoirFilingCompliance = defineSkill({
     { name: "web_fetch", allowedDomains: ["justice.gov", "govinfo.gov"] },
   ],
   // A report, not a draft: the default maxTokens. More requests than a
-  // report-only skill: live checks on the manual, the fee rule and eCFR, and
-  // page renders of a Word draft in 20-page calls, each a round trip.
+  // report-only skill: live checks on the manual chapters, the fee page, the
+  // fee rule and two eCFR sections, each a round trip, and page renders of a
+  // Word filing in calls of at most 20 pages.
   maxIterations: 20,
   // Step 1 asks for posture facts the packet may not show, and marks the
   // affected items CANNOT VERIFY without them.
   needsNote: true,
   notePlaceholder:
-    "Case note for Run filing compliance check (optional): the venue (which Immigration Court, or the BIA) and the filing type; detained or non-detained; next hearing type, date and time; for a BIA filing, the date of the IJ decision; any scheduling or standing order deadline; represented or pro se; ECAS or paper; and the date you plan to file.",
+    "Case note for Run filing compliance check (optional): the venue (which Immigration Court, or the BIA) and the filing type; detained or non-detained; next hearing type, date and time; for a BIA filing, the date of the IJ decision; any scheduling or standing order deadline; represented or pro se; ECAS or paper; the date you plan to file.",
   applicableCaseTypes: ["asylum_defensive", "withholding_cat", "cancellation"],
 });

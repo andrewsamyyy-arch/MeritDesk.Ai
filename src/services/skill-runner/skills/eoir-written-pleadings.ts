@@ -128,11 +128,14 @@ export const eoirWrittenPleadingsConfigSchema = z.object({
     .describe(
       "id of the roster entry (FIRM IDENTITY section) who signs and serves, when the matter or the attorney's note names someone other than the default signer; omit to use the default signer"
     ),
-  wet_signature: z
+  // The firm's script leaves the pleadings' signature line bare for an ink
+  // signature, and a run cannot put Step 3's question round to the attorney,
+  // so the signer's signature goes on the pleadings only when the note asks.
+  apply_signature: z
     .boolean()
     .optional()
     .describe(
-      "true leaves the signature line blank, as in the firm's exemplar, for an ink signature instead of the signer's signature image or /s/ line; only when the attorney's note asks for it"
+      "true puts the signer's signature image (or a /s/ line when none is on file) on the pleadings' signature line; only when the attorney's note asks for the pleadings to be signed. Leave out to keep the firm's bare line for an ink signature"
     ),
 });
 export type EoirWrittenPleadingsConfig = z.infer<typeof eoirWrittenPleadingsConfigSchema>;
@@ -144,9 +147,10 @@ export type EoirWrittenPleadingsConfig = z.infer<typeof eoirWrittenPleadingsConf
 // /s/ line), name_line (first line of the counsel block and the signature
 // block, with "Esq." for an attorney), credential_lines (under name_line in
 // the signature block: the bar line, or an accredited representative's title
-// and EOIR ID), and signature: "image" (signature_image, a bare file name the
-// server writes next to the config), "conformed" ("/s/ name" when no image is
-// on file) or "blank" (the bare signature line, for an ink signature).
+// and EOIR ID), and signature: "blank" (the firm's bare signature line, for an
+// ink signature: the default), or, when the model passes apply_signature,
+// "image" (signature_image, a bare file name the server writes next to the
+// config) or "conformed" ("/s/ name" when no image is on file).
 export const eoirWrittenPleadingsFirmFieldsSchema = z.object({
   firm: z.object({
     name: z.string().min(1),
@@ -167,7 +171,7 @@ export const eoirWrittenPleadingsFirmFieldsSchema = z.object({
 // The complete config.json the script reads: the content with sign_date
 // settled, plus the firm fields.
 export const eoirWrittenPleadingsSpecSchema = eoirWrittenPleadingsConfigSchema
-  .omit({ sign_date: true, signer_attorney_id: true, wet_signature: true })
+  .omit({ sign_date: true, signer_attorney_id: true, apply_signature: true })
   .extend({ sign_date: z.string().regex(WRITTEN_DATE), ...eoirWrittenPleadingsFirmFieldsSchema.shape });
 export type EoirWrittenPleadingsSpec = z.infer<typeof eoirWrittenPleadingsSpecSchema>;
 
@@ -352,6 +356,6 @@ export const eoirWrittenPleadings = defineSkill({
   maxIterations: 16,
   needsNote: true,
   notePlaceholder:
-    "Case note for Draft written pleadings (optional): from ACIS, the date the NTA was filed, the Immigration Judge and the next hearing (or that none has issued); whether there is an I-94; any allegation to deny or charge to contest; a country of removal to designate; relief beyond the standard set (adjustment, or cancellation or waiver with the INA section); the interpreter language, hours estimate and signature date if not the defaults; and the signing attorney if not the default signer, or that they will sign in ink.",
+    "Case note for Draft written pleadings (optional): from ACIS, the date the NTA was filed, the Immigration Judge and the next hearing (or that none has issued); whether there is an I-94; any allegation to deny or charge to contest; a country of removal to designate; relief beyond the standard set (adjustment, or cancellation or waiver with the INA section); the interpreter language, hours estimate and signature date if not the defaults; and the signing attorney if not the default signer, and whether the pleadings should carry their signature (otherwise the signature line is left blank for ink).",
   applicableCaseTypes: ["asylum_defensive", "withholding_cat", "cancellation"],
 });

@@ -121,8 +121,14 @@ export const benchMemo = defineSkill({
   // pages are cut well below the 30000-token default.
   serverTools: ["web_search", { name: "web_fetch", maxContentTokens: 10_000 }],
   maxIterations: 24,
+  // "Before anything" says to build on the other skills' output rather than
+  // re-derive it. A run reads only the matter's documents and this note:
+  // brief-draft's Word draft is a matter document, but claim-evaluation,
+  // evidence-organizer and country-conditions-research generate none, so
+  // their results exist only as those runs' reports. The note asks for
+  // them; without them the run works from the record alone.
   needsNote: true,
   notePlaceholder:
-    "Case note for Draft bench memo (optional): hearing date and time, judge, and in person or by WebEx; interpreter language and dialect; the relief ladder in order and the relief you expect to win on; the particular social group formulation word for word; the cross vulnerabilities you expect and your answers; counsel appearing, name and title; what you know of the judge's practice; the date to print on the memo's Prepared line.",
+    "Case note for Draft bench memo (optional): hearing date and time, judge, and in person or by WebEx; interpreter language and dialect; the relief ladder in order and the relief you expect to win on; the particular social group formulation word for word; the cross vulnerabilities you expect and your answers; counsel appearing, name and title; what you know of the judge's practice; the date to print on the memo's Prepared line; and the claim-evaluation element scoring, the evidence-organizer exhibit index and the country-conditions-research sources from their runs on this matter, if they are not in the uploaded documents (this run cannot read other runs' reports).",
   applicableCaseTypes: ["asylum_defensive", "withholding_cat", "cancellation"],
 });

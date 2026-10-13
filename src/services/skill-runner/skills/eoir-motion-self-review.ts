@@ -112,19 +112,28 @@ export const eoirMotionSelfReview = defineSkill({
     }
     return flags;
   },
+  // fetch_ecfr_section (tools/eoir-filing-compliance.ts): Step 3 names the
+  // governing regulation to the subsection, and Step 4 reads the text around
+  // every quoted regulation for an exception the quote stops short of.
+  // references/motion-elements.md rests each motion on 8 CFR sections
+  // (1003.18(d), 1003.23(b), 1003.2(c), 1003.29, 1003.20(b), 1003.1(l) and
+  // (m)). The eCFR's web pages send automated clients to a "Request Access"
+  // page, and a fetch that lands on it still comes back as a successful one;
+  // the tool reads the current section through the eCFR's API. Statute text
+  // stays with web_fetch.
   // fetch_uscis_page: references/icpm-mechanics.md says to confirm the
   // deadline figures against the current Practice Manual, whose chapters are
   // HTML pages on justice.gov, as are the EOIR volume pages that list the
   // "Recent updates" in references/motion-elements.md. The decisions those
-  // entries link to are PDF downloads, which this tool does not read (it
-  // decodes any body as page text); web_fetch below does.
-  // render_and_qa_docx: the mechanics checks (pagination, the caption on
-  // every page, index page ranges) need the pages of a draft uploaded as
-  // Word, which extracted text does not show. The model can only name that
-  // draft if the document inventory (prompt.ts inventoryLine) shows each
-  // document_id; without that, drop this key, because the tool is then
-  // unusable here and still reserves matter image slots.
-  tools: ["fetch_uscis_page", "render_and_qa_docx"],
+  // entries link to are PDF downloads, which this tool refuses; web_fetch
+  // below reads them.
+  // render_and_qa_docx: this skill generates nothing; it renders a Word
+  // draft already on the matter, by the document_id the inventory prints
+  // (prompt.ts inventoryLine), for Step 5's page checks (pagination, the
+  // caption on every page, index page ranges), which a Word draft's
+  // extracted text cannot show. A PDF of the draft already reaches the model
+  // as pages. The key reserves matter image slots (run.ts).
+  tools: ["fetch_ecfr_section", "fetch_uscis_page", "render_and_qa_docx"],
   // Step 4 reads past the quoted sentence to what the tribunal actually did
   // and pulls up the text around every quotation; for an authority not in
   // the tabs that means retrieving it, never recalling it. web_fetch also

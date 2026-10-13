@@ -13,7 +13,8 @@ certificate of service in its FIRM dict. Only those parts differ here:
 - the certificate of service names signer.name as the person who serves;
 - the signature line carries the signer's signature image or a /s/ line
   when signer.signature asks for one (the bare line, as in the firm's
-  exemplar, when it is "blank").
+  exemplar, when it is "blank", which the app sends unless the attorney's
+  note asks for the pleadings to be signed).
 
 The app fills firm and signer server-side from the tenant's firm identity
 (src/services/skill-runner/tools/eoir-written-pleadings.ts); the model never

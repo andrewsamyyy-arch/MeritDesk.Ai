@@ -38,7 +38,7 @@ type CompletedPleadingsSpec = CompletedGeneratorSpec & { fileName: string };
 const SIGNATURE_DESCRIPTIONS: Record<EoirWrittenPleadingsSpec["signer"]["signature"], string> = {
   image: "their signature image on the signature line",
   conformed: "a /s/ line on the signature line (no signature image is on file)",
-  blank: "a blank signature line for an ink signature",
+  blank: "the firm's bare signature line, for an ink signature",
 };
 
 function todayAtCourt(): string {
@@ -140,11 +140,15 @@ function credentialLines(
  * signature block and the name in the certificate of service are always the
  * server's: the model's input schema has no such fields, and unknown keys are
  * stripped by the parse. The signer is the roster entry the model names by id,
- * or the default signer; their stored signature image (getSignerSignature,
- * which checks it is the image the firm uploaded) goes on the signature line,
- * or a /s/ line when none is on file, or the bare line when the model asks for
- * an ink signature. Missing identity details are printed as bracketed
- * placeholders and named in the tool result so the report flags them.
+ * or the default signer. The signature line stays the firm's bare line for an
+ * ink signature, as in the firm's script, unless the model passes
+ * apply_signature because the attorney's note asks for a signed packet: a run
+ * cannot ask Step 3's questions, so the signer's signature never goes on
+ * admissions and concessions by default. Then the signer's stored signature
+ * image (getSignerSignature, which checks it is the image the firm uploaded)
+ * goes on the line, or a /s/ line when none is on file. Missing identity
+ * details are printed as bracketed placeholders and named in the tool result
+ * so the report flags them.
  */
 export async function completeEoirWrittenPleadingsSpec(
   content: EoirWrittenPleadingsConfig,
@@ -156,7 +160,7 @@ export async function completeEoirWrittenPleadingsSpec(
   }
 
   const identity = ctx.firmIdentity;
-  const { signer_attorney_id: requestedSignerId, wet_signature: wetSignature, sign_date: signDate, ...config } = content;
+  const { signer_attorney_id: requestedSignerId, apply_signature: applySignature, sign_date: signDate, ...config } = content;
 
   let signer = defaultSigner(identity);
   if (requestedSignerId?.trim()) {
@@ -199,16 +203,16 @@ export async function completeEoirWrittenPleadingsSpec(
       name: signer.fullName,
       name_line: signer.role === "attorney" ? `${signer.fullName}, Esq.` : signer.fullName,
       credential_lines: credentialLines(signer, orPlaceholder),
-      signature: wetSignature ? "blank" : "conformed",
+      signature: applySignature ? "conformed" : "blank",
     };
-    if (!wetSignature && signer.hasSignature) {
+    if (applySignature && signer.hasSignature) {
       let signature;
       try {
         signature = await getSignerSignature(ctx.tenantId, signer.id);
       } catch (err) {
         return {
           error:
-            `${err instanceof Error ? err.message : String(err)} To generate the pleadings without it, call generate_docx again with wet_signature true, ` +
+            `${err instanceof Error ? err.message : String(err)} To generate the pleadings without it, call generate_docx again without apply_signature (the bare line for an ink signature), ` +
             "and flag in your report that the signature image must be re-uploaded.",
         };
       }
@@ -240,7 +244,15 @@ export async function completeEoirWrittenPleadingsSpec(
     );
   }
   if (signerFields.signature === "blank") {
-    notes.push("List the signer's signature under what still needs to be filled.");
+    notes.push(
+      applySignature && !signer
+        ? "apply_signature was ignored because there is no signer on the roster; the signature line is blank. List the signer's signature on the pleadings under what still needs to be filled."
+        : "List the signer's signature on the pleadings under what still needs to be filled."
+    );
+  } else {
+    notes.push(
+      "If the signed signature block pushes the packet past seven pages, call generate_docx again without apply_signature and report that the pleadings were left for an ink signature."
+    );
   }
   if (datedToday) {
     notes.push(`sign_date was left out, so the packet is dated ${spec.data.sign_date}; report that as the signature date used.`);
@@ -284,8 +296,9 @@ function getPleadingsTool(): SkillTool {
       "Build the Written Pleadings packet as a .docx: Step 4's generator (make_pleadings.py), run by the app on the Step 4 config. " +
       "Pass the config keys exactly as Step 4 lists them; the packet comes out in the house format (cover, the ten representations, WHEREFORE and signature block, index, certificate of service, pleading declaration, certificate of interpretation). " +
       'Dates are written out ("September 10, 2026"). Where the NTA, the docket details in the attorney\'s note and the file do not give a date, never guess it: write a bracketed placeholder such as "[CONFIRM: date filed]" and list it under what still needs to be filled. Admit and deny together must answer every allegation, numbered as the NTA numbers them. ' +
-      "The app prints the counsel block, the signature block (the signer's signature image when one is on file, otherwise a /s/ line) and the name in the certificate of service from the firm identity in the FIRM IDENTITY section; they are not part of the config. " +
-      "The default signer signs unless you pass signer_attorney_id for another person on the roster whom the matter or the attorney's note names. Leave sign_date out to date the packet today. " +
+      "The app prints the counsel block, the signature block and the name in the certificate of service from the firm identity in the FIRM IDENTITY section; they are not part of the config. " +
+      "The default signer signs unless you pass signer_attorney_id for another person on the roster whom the matter or the attorney's note names. " +
+      "The signature line is left blank for an ink signature, as in the firm's exemplar; pass apply_signature true only when the attorney's note asks for the pleadings to be signed (the signer's signature image, or a /s/ line when none is on file). Leave sign_date out to date the packet today. " +
       "Returns a document_id: call render_and_qa_docx with it for Step 5 before finalizing your report. If anything is wrong, call generate_docx again with a corrected config (each call saves a new document) and report only the final document_id.",
     specSchema: eoirWrittenPleadingsConfigSchema,
     templatePath: "eoir-written-pleadings/make_pleadings.py",

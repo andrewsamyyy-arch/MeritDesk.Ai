@@ -945,14 +945,16 @@ export async function executeSkillLoop(
   ctx.toolImages.budget = toolImageBudget(documentInput, usesImageTools);
 
   // Documents first, then the matter context and inventory (long documents
-  // before the question).
+  // before the question). The run date is fixed once, so the text-only
+  // retry of the first message sends the same date.
+  const runDate = new Date().toISOString().slice(0, 10);
   const firstMessage = (input: PreparedDocumentInput): BetaMessageParam => ({
     role: "user",
     content: [
       ...input.blocks,
       {
         type: "text",
-        text: buildUserContext(params.matter, input.inventory, params.attorneyNote),
+        text: buildUserContext(params.matter, input.inventory, params.attorneyNote, runDate),
         cache_control: cacheControl,
       },
     ],

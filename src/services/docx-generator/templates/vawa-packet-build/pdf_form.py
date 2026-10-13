@@ -15,12 +15,20 @@ It is written for this app, not copied from a firm script. It runs sandboxed
 and only the files named on its command line, all in its work directory.
 
 Field names are fully qualified (each /T up the /Parent chain, joined with
-"."), the same names `fill` takes. `fill` checks every value before writing
+"."), the same names `fill` takes. values.json is a list of
+{"field", "value"} items, or {"field", "checked"} for a check box the app
+sets from the firm identity. `fill` checks every value before writing
 anything and writes no PDF when any value is refused: a name the form does
 not have, a read-only, signature or push-button field, a check box or radio
 state the field does not have, a choice outside its list, or text longer
-than the field allows. The filled copy keeps its fields editable, drops the
-form's XFA data and usage-rights signature (otherwise viewers that prefer XFA
+than the field allows. An item marked "fit": true is a firm-identity value
+the app supplied, which the model cannot change: where it does not fit its
+field (too long even without punctuation, not one of a choice field's
+options, a check box without exactly one on-state) the field is left as it
+is with a warning instead of refusing the fill.
+
+The filled copy keeps its fields editable, drops the form's XFA data and
+usage-rights signature (otherwise viewers that prefer XFA
 show the blank XFA form, and Reader rejects the modified rights), and sets
 NeedAppearances so every viewer redraws any text whose appearance stream
 could not be regenerated here.
@@ -37,7 +45,7 @@ try:
     from pypdf import PdfReader, PdfWriter
     from pypdf.generic import BooleanObject, NameObject, StreamObject, TextStringObject
 except ImportError:
-    raise SystemExit("ERROR: pypdf is not installed (it is in requirements.txt for the worker image)")
+    raise SystemExit("ERROR: pypdf is not installed; the worker image needs pypdf[crypto] (requirements.txt)")
 
 # Field flags (PDF 32000-1:2008, tables 221, 226, 228 and 230), as bit values.
 FF_READ_ONLY = 1 << 0
@@ -224,7 +232,10 @@ def open_form(path):
         try:
             result = reader.decrypt("")
         except Exception as exc:
-            fail("the PDF is encrypted and could not be decrypted: %s" % exc)
+            hint = ""
+            if type(exc).__name__ == "DependencyError" or "cryptography" in str(exc):
+                hint = " (an AES-encrypted form needs the cryptography package: pypdf[crypto] on the worker image)"
+            fail("the PDF is encrypted and could not be decrypted: %s%s" % (exc, hint))
         if not result:
             fail("the PDF needs a password to open; upload an unprotected copy of the blank form")
     return reader, encrypted
@@ -265,17 +276,24 @@ def cmd_fields(form_path, out_path):
 
 
 def plan_values(values, entries):
-    """Checks every requested value; returns (planned changes, problems)."""
+    """Checks every requested value; returns (planned changes, problems, warnings)."""
     by_name = {entry["name"]: entry for entry in entries}
     planned = []
     problems = []
+    warnings = []
     seen = set()
     for index, item in enumerate(values):
-        if not isinstance(item, dict) or not isinstance(item.get("field"), str) or not isinstance(item.get("value"), str):
-            problems.append("values[%d]: each value needs a field name and a string value" % index)
+        if not isinstance(item, dict) or not isinstance(item.get("field"), str):
+            problems.append("values[%d]: each value needs a field name" % index)
             continue
         name = item["field"]
-        value = item["value"]
+        value = item.get("value")
+        checked = item.get("checked")
+        fit = item.get("fit") is True
+        # Exactly one of a string value and a true/false checked.
+        if isinstance(value, str) == isinstance(checked, bool):
+            problems.append("%s: give a string value" % name)
+            continue
         if name in seen:
             problems.append("%s: given more than once" % name)
             continue
@@ -295,17 +313,56 @@ def plan_values(values, entries):
         if kind in ("pushbutton", "unknown"):
             problems.append("%s: a %s field cannot be filled" % (name, kind))
             continue
-        if kind == "text":
-            if info["max_length"] is not None and len(value) > info["max_length"]:
-                problems.append(
-                    "%s: %d characters, but the field holds at most %d" % (name, len(value), info["max_length"])
+        if checked is not None:
+            # Only the app sends checked (a firm-identity check box).
+            if kind != "checkbox":
+                problems.append("%s: a %s field, not a check box; name a check box for this firm value" % (name, kind))
+                continue
+            if not checked:
+                planned.append(("button", entry, "Off"))
+                continue
+            if len(info["states"]) != 1:
+                message = "%s: this check box has %d on-states (%s)" % (
+                    name,
+                    len(info["states"]),
+                    ", ".join(info["states"]) or "none",
                 )
+                if fit:
+                    warnings.append(
+                        message + "; it was left as it is: to set it, refill with it in values by its state, not in firm_values"
+                    )
+                else:
+                    problems.append(message + "; give one of them as its value")
                 continue
+            planned.append(("button", entry, info["states"][0]))
+            continue
+        if kind == "text":
             if "\n" in value and not info["multiline"]:
-                problems.append("%s: a single-line field; remove the line break" % name)
-                continue
+                if not fit:
+                    problems.append("%s: a single-line field; remove the line break" % name)
+                    continue
+                value = " ".join(value.split())
+            max_length = info["max_length"]
+            if max_length is not None and len(value) > max_length:
+                if not fit:
+                    problems.append("%s: %d characters, but the field holds at most %d" % (name, len(value), max_length))
+                    continue
+                squeezed = re.sub(r"[^A-Za-z0-9]", "", value)
+                if len(squeezed) > max_length:
+                    warnings.append(
+                        "%s: left blank, the firm identity's value does not fit its %d characters" % (name, max_length)
+                    )
+                    continue
+                warnings.append(
+                    "%s: the firm identity's value was written without punctuation or spaces to fit its %d characters"
+                    % (name, max_length)
+                )
+                value = squeezed
             planned.append(("text", entry, value))
         elif kind in ("checkbox", "radio"):
+            if fit:
+                problems.append("%s: a %s field; name a text or choice field for this firm value" % (name, kind))
+                continue
             state = value[1:] if value.startswith("/") else value
             if state != "Off" and state not in info["states"]:
                 problems.append(
@@ -322,11 +379,15 @@ def plan_values(values, entries):
             if export is None:
                 if not info["editable_choice"]:
                     labels = ", ".join(option["display"] for option in info["options"])
-                    problems.append("%s: \"%s\" is not one of its options (%s)" % (name, value, labels or "none"))
+                    message = "%s: \"%s\" is not one of its options (%s)" % (name, value, labels or "none")
+                    if fit:
+                        warnings.append(message + "; left blank")
+                    else:
+                        problems.append(message)
                     continue
                 export = value
             planned.append(("choice", entry, export))
-    return planned, problems
+    return planned, problems, warnings
 
 
 def apply_values(writer, planned):
@@ -375,13 +436,13 @@ def cmd_fill(form_path, values_path, out_path, report_path):
     if not entries:
         fail("the PDF has no fillable AcroForm fields (an XFA-only or flattened form cannot be filled here)")
 
-    planned, problems = plan_values(values, entries)
+    planned, problems, warnings = plan_values(values, entries)
     if problems:
         with open(report_path, "w", encoding="utf-8") as out:
             json.dump({"ok": False, "problems": problems}, out, ensure_ascii=True)
         return
 
-    warnings = apply_values(writer, planned)
+    warnings = warnings + apply_values(writer, planned)
 
     root = getattr(writer, "root_object", None)
     if root is None:

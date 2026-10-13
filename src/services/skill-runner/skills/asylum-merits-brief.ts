@@ -126,7 +126,10 @@ export const asylumMeritsBrief = defineSkill({
   outputSchema: asylumMeritsBriefOutputSchema,
   extractEscalationFlags: asylumMeritsBriefEscalationFlags,
   // fetch_uscis_page: references/authority-bank.md says to verify each
-  // "Recent updates" entry against its justice.gov link before relying on it.
+  // "Recent updates" entry against its link before relying on it. The BIA
+  // entries are listed on justice.gov, which the tool reaches; the court of
+  // appeals entries link to uscourts.gov, which it does not, so those stay
+  // with the attorney.
   tools: ["fetch_uscis_page", "generate_document", "render_and_qa_docx"],
   maxTokens: 128_000,
   maxIterations: 20,

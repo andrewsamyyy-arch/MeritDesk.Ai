@@ -39,6 +39,7 @@ import { loadAsylumInterviewPrepReviewTool } from "./tools/asylum-interview-prep
 import { fetchEcfrSectionTool } from "./tools/eoir-filing-compliance";
 import { generateEoirWrittenPleadingsDocxTool } from "./tools/eoir-written-pleadings";
 import { fillUscisFormPdfTool, loadI90PacketReviewTool } from "./tools/i90-packet-build";
+import { loadMotionReferencesTool } from "./tools/legal-argument-research";
 import { makeCorrectedCopyTool } from "./tools/orthography-check";
 import {
   fillPacketBuildPdfFormTool,
@@ -897,6 +898,7 @@ const TOOL_REGISTRY: Record<ToolKey, SkillTool> = {
   list_pdf_form_fields_packet_build: listPacketBuildPdfFormFieldsTool,
   list_pdf_form_fields_vawa: listVawaPdfFormFieldsTool,
   load_companion_skill_packet_build: loadPacketBuildCompanionSkillTool,
+  load_motion_references_legal_argument_research: loadMotionReferencesTool,
   load_qa_gate_skill_asylum_interview_prep: loadAsylumInterviewPrepReviewTool,
   load_qa_gate_skill_i90_packet_review: loadI90PacketReviewTool,
   load_qa_gate_skill_orthography_check: loadOrthographyCheckTool,

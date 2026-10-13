@@ -5,7 +5,9 @@ import { defineSkill } from "./types";
 // work-product report whose item 1 is the exhibit index itself (step 3's
 // Index of Documents, keyed to tabs), so there is no generated document and
 // no generator tool. The skill organizes the record it is given; it does not
-// research (country-conditions-research does), so no web tools either.
+// research country conditions (country-conditions-research does). Its web
+// tools serve only "Before anything": checking the deadline, cover-page and
+// service rules against the current manual and the court's LOP (see tools).
 
 // Step 2's elements ("the same elements as claim-evaluation"), named in the
 // descriptions below so every item of the report uses one vocabulary.
@@ -38,16 +40,18 @@ const exhibitIndexRowSchema = z.object({
 // What a filing-checklist requirement is cited to. The guardrails require
 // deadlines, page limits and service rules to be cited to "the current ICPM
 // / court LOP" for attorney confirmation, never asserted from memory; a
-// section confirmed on the live manual in this run (fetch_uscis_page,
-// justice.gov or uscis.gov) is verified, and its url lets the matter page
-// match it against the run's verification log.
+// section confirmed on the live source in this run (fetch_uscis_page or
+// web_fetch, on justice.gov or uscis.gov) is verified, and its url lets the
+// matter page match it against the run's verification log.
 const filingAuthoritySchema = z.object({
   citation: z
     .string()
     .describe(
       'The ICPM section, court LOP, Asylum Office source or regulation the requirement rests on; "the current ICPM / court LOP" when no section was confirmed in this run'
     ),
-  verified: z.boolean().describe("true only when this run fetched the page that states the requirement"),
+  verified: z
+    .boolean()
+    .describe("true only when this run fetched the page that states the requirement; a search result alone is not verification"),
   url: z.string().optional().describe("The page it was confirmed on, exactly as fetched; omitted when not fetched"),
 });
 
@@ -227,12 +231,28 @@ export const evidenceOrganizer = defineSkill({
       ]),
     ];
   },
-  // "Before anything" requires deadlines, cover-page and service rules to be
-  // verified against the current manual: the ICPM lives on justice.gov
-  // and Asylum Office practice on uscis.gov, both reachable by
-  // fetch_uscis_page, which logs every page it reads. Report-only otherwise,
-  // so the default maxTokens and maxIterations.
+  // "Before anything" requires deadline, cover-page and service rules to be
+  // verified against the current manual and the specific court's local
+  // operating procedures (Asylum Office practice for an affirmative filing).
+  // fetch_uscis_page reads a manual chapter whose URL is known, in pages
+  // with offset. It cannot search, and it refuses PDFs, which is how court
+  // standing orders and Asylum Office procedure documents are often posted:
+  // web_search below finds them and web_fetch reads them, PDFs included.
   tools: ["fetch_uscis_page"],
+  // Limited to the filing sources of truth the SKILL.md names: the ICPM and
+  // the court's pages on justice.gov (EOIR), Asylum Office practice on
+  // uscis.gov. ecfr.gov is left out (its pages send automated clients to an
+  // access page; see eoir-filing-compliance). Fewer fetches per turn than
+  // the default: every fetched PDF is resent with each later request of a
+  // run that already carries the whole record, and with web_fetch the
+  // matter's attachments get the smaller budget (run.ts).
+  serverTools: [
+    { name: "web_search", allowedDomains: ["justice.gov/eoir", "uscis.gov"] },
+    { name: "web_fetch", maxUses: 5, allowedDomains: ["justice.gov", "uscis.gov"] },
+  ],
+  // A report, so the default maxTokens. More requests than a report-only
+  // skill: the manual and LOP checks are round trips of their own.
+  maxIterations: 16,
   needsNote: true,
   notePlaceholder:
     "Case note for Build evidence index (optional): the venue (Immigration Court or Asylum Office) and which court or office, the next hearing or interview date and type, any filing deadline the court has set, and any exhibits you expect that are not uploaded yet.",

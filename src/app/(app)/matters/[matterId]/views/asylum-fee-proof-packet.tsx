@@ -1,6 +1,5 @@
 import type { ReactNode } from "react";
-import type { AsylumFeeProofPacketOutput } from "@/services/skill-runner/skills/asylum-fee-proof-packet";
-import type { SkillViewActions } from "./types";
+import type { SkillViewProps } from "./types";
 import {
   Badge,
   BulletList,
@@ -16,10 +15,6 @@ import {
   yesNo,
 } from "./primitives";
 
-// Props are SkillViewProps<"asylum-fee-proof-packet"> spelled out: the same
-// type once the skill is registered in skills/index.ts.
-type AsylumFeeProofPacketViewProps = { output: AsylumFeeProofPacketOutput; actions: SkillViewActions };
-
 const BUTTON_CLASS = "w-fit rounded-md bg-black px-3 py-1.5 text-xs font-medium text-white dark:bg-white dark:text-black";
 
 function ListOrNone({ items }: { items: ReactNode[] }) {
@@ -30,7 +25,7 @@ function OkBadge({ ok, okLabel = "ok", problemLabel = "problem" }: { ok: boolean
   return <Badge label={ok ? okLabel : problemLabel} tone={ok ? "green" : "red"} />;
 }
 
-export function AsylumFeeProofPacketView({ output, actions }: AsylumFeeProofPacketViewProps) {
+export function AsylumFeeProofPacketView({ output, actions }: SkillViewProps<"asylum-fee-proof-packet">) {
   const config = output.writeTheConfigAndBuild;
   const { buildReport, pageReview, faxCheck, receiptComparison, orderCheck, deadlines } = output.checkBeforeDelivering;
   const deliver = output.deliver;

@@ -132,11 +132,12 @@ Then:
    in place of the firm the skills were written for; until they are set,
    runs write placeholders such as [FIRM NAME] and flag the gap (see
    "Firm identity" below).
-5. Create a matter, add a client as a party, and run **claim-evaluation**,
-   **packet-review**, **AOS packet review**, or **VAWA packet review** from
-   the matter page. For **I-130 expedite build**, also fill in the optional
-   case note (I-797C receipt details, the urgency, in your own words) — the
-   rest comes from uploaded documents.
+5. Create a matter, add a client as a party, upload its documents, and run
+   a skill from the matter page (the buttons are grouped by category, and
+   those suited to the matter's case type come first). Most skills offer an
+   optional case note for what the uploaded documents will not show (for
+   **I-130 expedite build**, the I-797C receipt details and the urgency, in
+   your own words); its placeholder says what to include.
 
 ### Type checking and lint
 
@@ -323,6 +324,10 @@ its scanned version, in upload order:
   **JPEG/PNG/GIF/WebP images** as image blocks, so the model reads pages,
   stamps, signatures and handwriting itself. Each is preceded by a label with
   its number, file name, type and version, so reports cite documents by name.
+  The inventory after them also gives each document's id, which tools that
+  open a matter document (`render_and_qa_docx`, the form and packet tools)
+  take, and the matter section states the date of the run (UTC), which
+  skills use for letter dates and deadline margins.
 - **Word, text and other files** are attached as their extracted text.
 - Everything has to fit the API's per-request limits (32 MB request, 600 PDF
   pages, the image size and count rules) and a 550,000-token share of the
@@ -413,6 +418,27 @@ and the runner rejects a report that names a document the run did not
 generate. Each generation saves a new document, so superseded drafts from
 the same run stay in the documents list.
 
+Some skills produce their deliverable another way:
+
+- **Firm scripts.** I-130 expedite build, the asylum fee proof packet and
+  EOIR written pleadings run adapted copies of the firm's own generator
+  scripts (`src/services/docx-generator/templates/<skill>/`), so the
+  layout is the firm's exactly. The fee packet produces a filing-ready PDF
+  and the same packet as a Word file.
+- **Filled government forms.** The asylum packet build (I-589), VAWA packet
+  build (I-360, I-485, I-765) and I-90 packet build (I-90, G-28) fill the
+  official fillable PDFs with pypdf. The blank form is the one the attorney
+  uploaded to the matter, or else the current one the app downloads from
+  the form's uscis.gov page; a download is written to the run's
+  verification log with its hash and scanned with ClamAV before anything
+  opens it, and one that does not scan clean is not used. Signature fields
+  are never filled, and the filled form stays fillable.
+- **Corrected copies.** Orthography check does not rebuild the author's
+  file: its `make_corrected_copy` tool edits only the text of each fix in
+  the uploaded Word or text file (Word: directly or as tracked changes), and
+  the report lists what the extracted text left out (text boxes, footnotes,
+  comments) as not checked.
+
 ### Firm identity
 
 The firm's skills were written for one firm and name it, its attorney and
@@ -437,7 +463,21 @@ audited (see "Audit log").
   the skill's script): the signer's signature image when one is on file,
   otherwise a `/s/` line, or blank space when the case note asks for a wet
   signature. Each use of a signature image is audited as
-  `firm_signature.applied`.
+  `firm_signature.applied`. The asylum fee proof packet's counsel block,
+  signature blocks and certificate of service signer are filled the same way
+  (`src/services/docx-generator/templates/asylum-fee-proof-packet/`, an
+  adapted copy of the skill's `scripts/fee_packet.py`); its PDF and Word file
+  each record `firm_signature.applied` when the signature image is used.
+  Written pleadings take their counsel block and signer from the firm
+  identity too, with the firm's bare signature line for ink unless the case
+  note asks for the pleadings to be signed.
+- **Other drafts and forms.** A document built with `generate_document`
+  prints a letterhead only when the model asks for the firm letterhead,
+  which the app fills from the firm identity (for example, the closing
+  statement's letter); any other counsel or signature lines in such drafts are written from
+  the FIRM IDENTITY section and carry no signature image. The form tools
+  fill preparer and representative fields from the firm identity and refuse
+  firm or roster details typed by the model.
 - **Signature images** are PNG or JPEG up to 512 KB and 2400 x 1200 px,
   uploaded through the app (not straight to S3), checked from their content,
   and stored re-encoded without metadata under
@@ -453,7 +493,10 @@ audited (see "Audit log").
 
 ### Web research and the verification log
 
-Research skills (country-conditions research, legal-argument research) use
+The research skills (country-conditions research, legal-argument research),
+and the skills that verify authority or filing rules on the web (bench memo,
+EOIR filing compliance, motion self-review, evidence organizer, I-90 packet
+review, the asylum and VAWA packet builds), use
 the API's server-side **web search** and **web fetch** tools; Anthropic runs
 them, the app executes nothing. They are pinned to direct calls
 (`allowed_callers: ["direct"]`): the tools' default "dynamic filtering" runs
@@ -475,7 +518,10 @@ travel.state.gov) follows redirects by hand, at most 5, and only to https
 URLs on that same list; a redirect anywhere else stops the fetch, and is
 logged as failed. It reads at most 2 MB of a page. Its log entry names the
 page the content came from, the URL the model asked for when that differs,
-and every redirect in between.
+and every redirect in between. `fetch_ecfr_section` (the filing compliance
+check and motion self-review) reads one CFR section's current text through
+the eCFR's API, since the eCFR's web pages turn automated clients away, and
+logs each call the same way.
 
 ### Running document generation locally (I-130 expedite build and drafting skills)
 
@@ -494,7 +540,10 @@ fetches — still works, since those only need network access). To actually
 test the docx pipeline locally, either:
 
 - Install Python 3 + `pip install -r requirements.txt` + LibreOffice +
-  poppler-utils directly, or
+  poppler-utils directly (requirements.txt also brings pypdf for the form
+  fillers, and pdfplumber, Pillow, numpy and reportlab for the asylum fee
+  proof packet, which also needs `qpdf`; the form tools' uscis.gov downloads
+  need `clamscan`, and are refused without it), or
 - Run it inside a Linux container/WSL that has all three, or
 - Wait until this deploys to the Fly.io worker (see below), which bundles
   them by design.
@@ -503,11 +552,23 @@ test the docx pipeline locally, either:
 
 Per the architecture plan, this is a first slice, not the full product:
 
-- Only 5 of the firm's 29 skills are wired up (`claim-evaluation`,
-  `packet-review`, `i130-expedite-build`, `aos-packet-review`,
-  `vawa-packet-review`). All 29 are in `skills-content/`, copied from the
-  firm's two Claude plugins; wiring another one is the recipe in
-  `docs/ADDING_A_SKILL.md`.
+- 26 of the firm's 29 skills are wired up as matter skills; all 29 are in
+  `skills-content/`, copied from the firm's two Claude plugins.
+  `docs/ADDING_A_SKILL.md` section 7 lists each one's tools and limits.
+  The other 3 are not matter skills: `cold-start-interview` and `customize`
+  are replaced by the Practice Profile pages, and `eoir-weekly-update` is
+  the source for the legal-update monitoring job below, not built yet.
+  Wiring or changing a skill is the recipe in `docs/ADDING_A_SKILL.md`.
+- The skills' new Python generators and form fillers (the asylum fee proof
+  packet, written pleadings, the orthography corrected copy, and the I-589,
+  VAWA and I-90 form fillers) have not run yet anywhere: there was no
+  Python where they were written. Generate one of each on the worker image
+  before relying on them.
+- A run reads the matter's documents and its case note, not earlier runs'
+  reports. Skills that build on another skill's output (bench memo, brief
+  draft, declarations, direct exam, the asylum packet build) ask for it in
+  their case note; a Word document a skill generated is a matter document,
+  so later runs do read it.
 - Skill runs now execute in the `npm run worker` process via pg-boss (see
   above) instead of inline in the request, so there's real concurrency
   across runs. There's no automatic retry on failure by design, only the
@@ -515,10 +576,10 @@ Per the architecture plan, this is a first slice, not the full product:
   "Stuck runs, Retry, and worker shutdown"), but there is no alerting yet:
   nobody is notified when runs fail or the worker is down, beyond the run
   status on the matter page and the worker's logs. The worker still needs
-  `python3`/`soffice`/`pdftoppm` on `PATH` to actually execute
-  `i130-expedite-build`'s docx generation — see "Running I-130 expedite
-  build locally" above for the same local binary dependency, now living in
-  the worker process instead of the web process.
+  `python3`/`soffice`/`pdftoppm` (and `qpdf` for the fee packet) on `PATH`
+  to generate documents; see "Running document generation locally" above
+  for the same local binary dependency, now living in the worker process
+  instead of the web process.
 - No self-serve signup/billing — tenants are onboarded by hand (create their
   Clerk organization, they sign up, done).
 - No automated form/law-change monitoring job yet — re-run `customize` /
@@ -548,7 +609,7 @@ container build), a verified backup/restore drill, and a written
 incident-response procedure.
 
 Two Fly apps, same org: `Dockerfile` (the Next.js server) and
-`Dockerfile.worker` (Node + Python3 + LibreOffice + poppler-utils + ClamAV;
+`Dockerfile.worker` (Node + Python3 + LibreOffice + poppler-utils + qpdf + ClamAV;
 this is also the first environment where `i130-expedite-build`'s docx
 generation, the upload malware scan and text extraction can actually run;
 those binaries were never available on a local Windows dev machine). The

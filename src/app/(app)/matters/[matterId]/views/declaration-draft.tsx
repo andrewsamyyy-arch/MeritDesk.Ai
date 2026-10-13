@@ -3,14 +3,6 @@ import type { SkillViewProps } from "./types";
 import { Badge, BulletList, Flags, Muted, ReportBody, Section, Table, yesNo } from "./primitives";
 
 type DeclarationPart = DeclarationDraftOutput["declaration"]["sectionsInOrder"][number]["part"];
-type HouseStyleSetting = DeclarationDraftOutput["declaration"]["houseStyleNotSetInProfile"][number];
-
-// The house-style settings the SKILL.md reads from PRACTICE_PROFILE.md.
-const HOUSE_STYLE_LABELS: Record<HouseStyleSetting, string> = {
-  declaration_tone_and_format: "Declaration tone and format",
-  "first-person_conventions": "First-person conventions",
-  signature_interpreter_blocks: "Signature and interpreter/translation blocks",
-};
 
 // The SKILL.md's "What the declaration must cover" titles, for the section order table.
 const PART_LABELS: Record<DeclarationPart, string> = {
@@ -29,7 +21,6 @@ const CERTIFICATION_LABELS = {
 
 export function DeclarationDraftView({ output, actions }: SkillViewProps<"declaration-draft">) {
   const { declaration, signatureBlock } = output;
-  const unsetHouseStyle = declaration.houseStyleNotSetInProfile;
 
   return (
     <ReportBody>
@@ -63,22 +54,6 @@ export function DeclarationDraftView({ output, actions }: SkillViewProps<"declar
           <li>Relief in play: {declaration.reliefInPlay}</li>
           <li>Numbered paragraphs: {declaration.paragraphCount}</li>
         </ul>
-
-        <div className="mt-2">
-          <strong>House style</strong>
-          {unsetHouseStyle.length > 0 ? (
-            <>
-              <p className="text-xs text-amber-800 dark:text-amber-300">
-                The practice profile does not set these, so the draft uses a standard form for them:
-              </p>
-              <BulletList className="text-xs" items={unsetHouseStyle.map((setting) => HOUSE_STYLE_LABELS[setting])} />
-            </>
-          ) : (
-            <p className="text-xs">
-              <Muted>Tone and format, first-person conventions and signature blocks follow the practice profile.</Muted>
-            </p>
-          )}
-        </div>
 
         <div className="mt-2">
           <strong>Sections in order</strong>
@@ -130,14 +105,6 @@ export function DeclarationDraftView({ output, actions }: SkillViewProps<"declar
               : "none included"}
           </li>
           <li>Declarant&apos;s language: {signatureBlock.declarantLanguage ?? "not shown in the record"}</li>
-          <li>
-            Block format:{" "}
-            {unsetHouseStyle.includes("signature_interpreter_blocks") ? (
-              <Badge label="standard form, not set in the practice profile" tone="amber" />
-            ) : (
-              "the practice profile's house style"
-            )}
-          </li>
         </ul>
       </Section>
 

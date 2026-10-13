@@ -105,3 +105,41 @@ Claims differ. Typical doctrines that may need authority beyond this bank: one-y
 - Type: BIA precedent
 - Text: An attorney suspended for submitting a brief containing artificial intelligence hallucinations and making false statements to the court regarding his use of artificial intelligence is properly subject to reciprocal discipline and is therefore suspended from practicing before the Board, the Immigration Courts, and the Department of Homeland Security.
 - Check above: Rule 1 at the top of this file (never invent a citation): the Board suspended an attorney for a brief containing AI hallucinations and false statements about AI use. See also EOIR Policy Memorandum 25-40, titled Use of Generative Artificial Intelligence in EOIR Proceedings.
+
+### Matter of M-R-I-, 30 I&N Dec. 137 (BIA 2026), Interim Decision 4258
+- Source: https://www.justice.gov/eoir/media/1464646/dl?inline (listed on https://www.justice.gov/eoir/volume-30)
+- Added: October 12, 2026, version 0.3.1
+- Type: BIA precedent
+- Text: (1) An alien who, under a grant of advance parole, returns to a country of claimed persecution has abandoned his or her application for asylum, withholding of removal, and protection under the Convention Against Torture, absent compelling reasons for the return. (2) The application of a mandatory bar to relief is not triggered by the argument of counsel but is governed by the evidentiary record.
+- Check above: Section II (refugee definition and timeliness), Section VII (withholding and CAT) and Section VIII (pretermission): a return to the country of claimed persecution on advance parole is treated as abandonment of all three applications absent compelling reasons, so screen every client's travel history; headnote 2 means a mandatory bar turns on the evidentiary record, not on counsel's argument.
+
+### Matter of B-S-A-N-, 30 I&N Dec. 145 (BIA 2026), Interim Decision 4259
+- Source: https://www.justice.gov/eoir/media/1465281/dl?inline (listed on https://www.justice.gov/eoir/volume-30)
+- Added: October 12, 2026, version 0.3.1
+- Type: BIA precedent
+- Text: (1) Immigration Judges should generally deny asylum applications filed by nationals of highly developed, democratic countries that broadly respect and protect human rights, except in extraordinary circumstances involving national security or foreign policy considerations. (2) European Union citizens are presumptively ineligible for a discretionary grant of asylum in the United States because they are entitled to indefinitely reside lawfully in any EU member state.
+- Check above: Section VI (state action, relocation, firm resettlement) and the Common additions paragraph: this bank has no entry on asylum as a matter of discretion; for nationals of highly developed democratic countries and for EU citizens, the discretionary grant of asylum is now a separate hurdle, and withholding and CAT (Section VII) should be briefed in the alternative.
+
+### Gakou v. Warden of the Prairieland Detention Center, No. 26-10925 (5th Cir. October 10, 2026) (published order)
+- Source: https://www.ca5.uscourts.gov/opinions/pub/26/26-10925-CV0.pdf (listed on https://www.ca5.uscourts.gov/opinions?from=2026-10-03&to=2026-10-12&group=grouped)
+- Added: October 12, 2026, version 0.3.1
+- Type: Court of appeals published opinion
+- Weight: Binding in the Fifth Circuit, including the Houston Immigration Court.
+- Text: Slip op. 2 to 3: "'A request for stay of removal is a challenge to a removal order' within the ambit of 8 U.S.C. 1252(g)'s jurisdiction-stripping effect. ... Therefore, we lack the power to entertain Gakou's motion." Slip op. 3: "As a result, Gakou's claim to an injunction against his removal to a country besides Senegal is unavailing and cannot be used to support the stay he currently seeks."
+- Check above: Section II (country of removal) and Section VII (CAT): in a district court habeas case, the Fifth Circuit held it lacks jurisdiction under 8 U.S.C. 1252(g) to stay removal and rejected a bid to enjoin third-country removal pending CAT litigation, relying on the Supreme Court's September 29, 2026 order in DHS v. D.V.D., Nos. 26-426, 26A406. Raise CAT and country-of-removal objections before the Immigration Judge, not by later stay motion. Order denies an emergency motion; confirm its precedential reach before citing.
+
+### Ojukwu v. Lyons, No. 26-3891 (6th Cir. October 9, 2026) (published order)
+- Source: https://www.opn.ca6.uscourts.gov/opinions.pdf/26a0282p-06.pdf (listed on https://www.opn.ca6.uscourts.gov/opinions/opinions.php)
+- Added: October 12, 2026, version 0.3.1
+- Type: Court of appeals published opinion
+- Weight: Binding only in the Sixth Circuit. Persuasive in the Fifth Circuit and the Houston Immigration Court.
+- Text: Slip op. 3: "The withholding-of-removal statute is country specific." Slip op. 4: "We hold that Ojukwu has not shown a likelihood of success because her stay motion pursues the same claims that the Supreme Court held did not warrant an injunction. See D.V.D., 2026 WL 2917860, at *1."
+- Check above: Section II (country of removal) and Section VII (withholding): a person granted withholding as to one country was denied a stay of removal to a third country (Ghana) under the DHS third-country policy, as a member of the D.V.D. class. Consistent with Gakou (5th Cir.) above; persuasive only in Houston.
+
+### Alvarenga v. Blanche, No. 25-2780 (8th Cir. October 8, 2026)
+- Source: https://ecf.ca8.uscourts.gov/opndir/26/10/252780P.pdf (listed on https://ecf.ca8.uscourts.gov/cgi-bin/opnByDate.pl?filedDate=10%2F08%2F2026)
+- Added: October 12, 2026, version 0.3.1
+- Type: Court of appeals published opinion
+- Weight: Binding only in the Eighth Circuit. Persuasive in the Fifth Circuit and the Houston Immigration Court.
+- Text: Slip op. 6: "The BIA found Alvarenga's proposed social group of 'Honduran citizens who refused to comply with gang demands' was not sufficiently particular or recognized within Honduran society. We agree." Slip op. 7: "precedent says otherwise - generalized political opposition against gang activity is not enough." Slip op. 8: "Alvarenga never reported any of the gang's activities or threats to the Honduran police and so has not shown they were aware of the potential for torture."
+- Check above: Section III (PSG), Section IV (nexus, imputed political opinion) and Section VII (CAT acquiescence): rejects a gang-resistance PSG and an imputed anti-gang political opinion, and finds no acquiescence where the threats were never reported. Consistent with the Common additions note that Fifth Circuit law is hostile to gang recruitment claims; persuasive only in Houston.

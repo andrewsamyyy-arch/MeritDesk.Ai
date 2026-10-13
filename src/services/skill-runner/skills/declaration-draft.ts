@@ -19,24 +19,6 @@ const DECLARATION_PARTS = [
   "timeliness",
 ] as const;
 
-// The house-style settings the SKILL.md's "Before anything" step reads from
-// PRACTICE_PROFILE.md: "declaration tone and format, first-person
-// conventions, signature/interpreter blocks", slashes as underscores. A
-// setting the tenant's profile leaves unset gets a standard form in the
-// draft, so the report names it rather than passing the draft off as house
-// style.
-const HOUSE_STYLE_SETTINGS = [
-  "declaration_tone_and_format",
-  "first-person_conventions",
-  "signature_interpreter_blocks",
-] as const;
-
-const HOUSE_STYLE_LABELS: Record<(typeof HOUSE_STYLE_SETTINGS)[number], string> = {
-  declaration_tone_and_format: "declaration tone and format",
-  "first-person_conventions": "first-person conventions",
-  signature_interpreter_blocks: "signature and interpreter/translation blocks",
-};
-
 export const declarationDraftOutputSchema = z.object({
   declaration: z.object({
     generatedDocumentId: z
@@ -53,11 +35,6 @@ export const declarationDraftOutputSchema = z.object({
       .string()
       .describe(
         "The relief the narrative is organized to cover (asylum, withholding, CAT) and where that came from: a claim-evaluation result, the record, or the attorney's note"
-      ),
-    houseStyleNotSetInProfile: z
-      .array(z.enum(HOUSE_STYLE_SETTINGS))
-      .describe(
-        "Each house-style setting read from PRACTICE_PROFILE.md that the profile does not set (no such line, or still [PLACEHOLDER]), so the draft follows a standard form for it instead of the firm's; empty only when the profile sets all three"
       ),
     paragraphCount: z.number().int().min(0),
     sectionsInOrder: z.array(
@@ -104,12 +81,10 @@ export const declarationDraft = defineSkill({
   outputSchema: declarationDraftOutputSchema,
   // The flags list is the SKILL.md's whole hand-off to the attorney (every
   // [CLARIFY] gap, consistency issue and corroboration need). A missing
-  // document and any house style the profile left unset are added on top,
-  // so a run that produced no draft, or a draft in a standard form, is never
-  // mistaken for a house-style draft.
+  // document is added on top, so a run that produced no draft is never
+  // mistaken for one that did.
   extractEscalationFlags: (output) => {
     const { declaration } = output;
-    const unset = declaration.houseStyleNotSetInProfile.map((setting) => HOUSE_STYLE_LABELS[setting]);
     return [
       ...(declaration.generatedDocumentId.trim()
         ? []
@@ -118,11 +93,6 @@ export const declarationDraft = defineSkill({
               declaration.notGeneratedReason ? `: ${declaration.notGeneratedReason}` : "."
             }`,
           ]),
-      ...(unset.length
-        ? [
-            `The practice profile does not set the firm's house style for: ${unset.join("; ")}. The draft uses a standard form there; check it against the firm's practice.`,
-          ]
-        : []),
       ...output.flagsForTheAttorney,
     ];
   },

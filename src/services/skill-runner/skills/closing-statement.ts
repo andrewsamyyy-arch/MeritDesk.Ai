@@ -7,6 +7,11 @@ import { defineSkill } from "./types";
 // attorney needs to run section 9's self review against it (caption, section
 // order, derivatives, country conditions sources, authorities), never the
 // letter's text. The SKILL.md bundles no references, scripts or assets.
+//
+// The submission date: the runner does not state today's date (a run date
+// line in the matter context is a pending shared change), and section 7
+// forbids inventing a date, so submissionDate comes from the attorney's note
+// or that line once it exists, and is otherwise a bracketed gap.
 
 // Section 2's two formats, "Long numbered format" and "Short narrative format".
 const LETTER_FORMATS = ["long_numbered_format", "short_narrative_format"] as const;
@@ -46,7 +51,11 @@ export const closingStatementOutputSchema = z.object({
         ),
       salutation: z.string().describe("The salutation line as printed, e.g. with the officer's name and badge number"),
       interviewDate: z.string().optional().describe("Interview date as printed, if the interview has occurred"),
-      submissionDate: z.string().describe("Date of submission as written out in the letter"),
+      submissionDate: z
+        .string()
+        .describe(
+          "Date of submission as written out in the letter (Month D, YYYY), taken only from the attorney's note or a run date stated in the matter context; never from memory. When neither gives it, the bracketed placeholder printed in the letter instead (e.g. [DATE OF SUBMISSION]), which the gap list also names"
+        ),
     }),
     sectionsInOrder: z
       .array(z.string())
@@ -62,7 +71,12 @@ export const closingStatementOutputSchema = z.object({
     authoritiesCited: z.array(
       z.object({
         citation: z.string(),
-        verified: z.boolean(),
+        verified: z
+          .boolean()
+          .describe(
+            "true only if this run confirmed the authority's text on a page fetched with fetch_uscis_page; false for anything not confirmed that way, including INA section 208 cited as the house default and authority the attorney supplied"
+          ),
+        url: z.string().optional().describe("The page it was confirmed on, exactly as fetched; omit if not fetched in this run"),
         source: z
           .enum(["house_default", "attorney_supplied"])
           .describe("house_default: INA section 208 as section 6 prescribes. attorney_supplied: authority the attorney gave in the note or the record."),
@@ -142,6 +156,6 @@ export const closingStatement = defineSkill({
   maxIterations: 18,
   needsNote: true,
   notePlaceholder:
-    "Case note for Draft closing statement (optional): your interview notes (what the officer questioned, where the client struggled, anything adverse in the file), the officer's name and badge number, the interview date, the grounds argued, any derivatives, whether withholding or CAT is argued in the alternative, and any case authority to cite.",
+    "Case note for Draft closing statement (optional): your interview notes (what the officer questioned, where the client struggled, anything adverse in the file), the officer's name and badge number, the interview date, the date of submission, the grounds argued, any derivatives, whether withholding or CAT is argued in the alternative, and any case authority to cite.",
   applicableCaseTypes: ["asylum_affirmative"],
 });

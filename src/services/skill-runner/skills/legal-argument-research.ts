@@ -7,14 +7,20 @@ import { defineSkill } from "./types";
 // comes from the server-side web tools, whose every result the runner writes
 // to the run's verification log (docs/ADDING_A_SKILL.md 2.4), so a citation
 // the report gives without having retrieved it shows as such on the matter
-// page.
+// page. The one client tool, load_motion_references (tools/
+// legal-argument-research.ts), returns the four reference files of
+// eoir-motion-self-review and eoir-filing-compliance that
+// references/eoir-motions.md sends the model to for motion elements and
+// deadlines; a run's prompt carries only this skill's own references.
 
 // Every authority the report cites, wherever it cites it (rule 2.1.6): the
 // citation-integrity rule and the guardrails flag every citation for
 // verification. A "[CITE: ...]" placeholder is a legitimate entry, never
 // verified. references/eoir-motions.md says each of its entries must be
-// verified against its link before it is relied on, so a citation known only
-// from that file is not verified either. No min(1) on any citation list.
+// verified against its link before it is relied on, and the files
+// load_motion_references returns name their authorities as anchors to
+// cite-check, so a citation known only from those files is not verified
+// either. No min(1) on any citation list.
 const citationSchema = z.object({
   citation: z
     .string()
@@ -22,7 +28,7 @@ const citationSchema = z.object({
   verified: z
     .boolean()
     .describe(
-      "true only when this run read the authority's own text (retrieved, or a copy among the matter's documents) and confirmed the citation and what it is cited for; false for anything from memory, from references/eoir-motions.md alone, or a placeholder"
+      "true only when this run read the authority's own text (retrieved, or a copy among the matter's documents) and confirmed the citation and what it is cited for; false for anything from memory, from references/eoir-motions.md or the files load_motion_references returns alone, or a placeholder"
     ),
   url: z.string().optional().describe("The page it was confirmed on, exactly as retrieved; omit if not retrieved in this run"),
 });
@@ -236,7 +242,12 @@ export const legalArgumentResearch = defineSkill({
       ]),
     ];
   },
-  tools: [],
+  // references/eoir-motions.md: "use the element structure in the
+  // motion-elements.md file of the eoir-motion-self-review Skill in this
+  // plugin as a cross check", and the deadlines are in icpm-mechanics.md
+  // (eoir-motion-self-review) and icpm-checklist.md / bia-checklist.md
+  // (eoir-filing-compliance). The model sees it as load_motion_references.
+  tools: ["load_motion_references_legal_argument_research"],
   // No domain list (2.4): the SKILL.md names no source restriction (a
   // research integration if one exists, otherwise the web). The bundled
   // reference's precedent links are justice.gov PDFs, which web_fetch reads
