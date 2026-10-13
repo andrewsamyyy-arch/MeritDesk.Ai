@@ -11,7 +11,7 @@ import { createGeneratedDocument } from "@/lib/documents/service";
 import { detectFileKind } from "@/lib/documents/file-kind";
 import { isWordprocessingDocument } from "@/lib/documents/ooxml";
 import { getObjectBytes } from "@/lib/s3";
-import { readToolOutput } from "@/services/sandbox/untrusted-exec";
+import { readToolOutput, TOOL_OUTPUT_LIMITS } from "@/services/sandbox/untrusted-exec";
 import { cleanupWorkDir, DOCX_TEMPLATES_DIR, generateDocxWithPreview } from "@/services/docx-generator/generate";
 import { toJsonSchemaObject } from "../json-schema";
 // Types only: tools.ts imports this module for its registry.
@@ -664,7 +664,7 @@ async function correctWordSource(input: MakeCorrectedCopyInput, ctx: ToolExecuti
   try {
     let report: z.infer<typeof scriptReportSchema>;
     try {
-      const parsed = scriptReportSchema.safeParse(JSON.parse(await readToolOutput(path.join(result.workDir, REPORT_FILE), "utf-8")));
+      const parsed = scriptReportSchema.safeParse(JSON.parse(await readToolOutput(path.join(result.workDir, REPORT_FILE), { maxBytes: TOOL_OUTPUT_LIMITS.report, encoding: "utf-8" })));
       if (!parsed.success) return { content: `apply_corrections.py wrote an unexpected report: ${parsed.error.message}`, isError: true };
       report = parsed.data;
     } catch (err) {
@@ -679,7 +679,7 @@ async function correctWordSource(input: MakeCorrectedCopyInput, ctx: ToolExecuti
         matterId: ctx.matterId,
         fileName,
         contentType: DOCX_MIME,
-        body: await readToolOutput(result.docxPath),
+        body: await readToolOutput(result.docxPath, { maxBytes: TOOL_OUTPUT_LIMITS.document }),
         uploadedBy: ctx.requestedBy,
         type: "generated_draft",
       });

@@ -151,9 +151,14 @@ export const closingStatement = defineSkill({
   ],
   // fetch_uscis_page: section 3 says to confirm the address of any asylum
   // office other than Houston rather than assume it.
-  tools: ["fetch_uscis_page", "generate_document", "render_and_qa_docx"],
+  // read_prior_skill_reports: the letter is built from the record (the
+  // declaration, exhibits and country conditions materials); what
+  // claim-evaluation, evidence-organizer and country-conditions-research
+  // already filed on this matter exists only as those runs' reports.
+  tools: ["read_prior_skill_reports", "fetch_uscis_page", "generate_document", "render_and_qa_docx"],
   maxTokens: 128_000,
-  maxIterations: 18,
+  // Drafting, plus the address check and the read of the earlier reports.
+  maxIterations: 20,
   needsNote: true,
   notePlaceholder:
     "Case note for Draft closing statement (optional): your interview notes (what the officer questioned, where the client struggled, anything adverse in the file), the officer's name and badge number, the interview date, the date of submission, the grounds argued, any derivatives, whether withholding or CAT is argued in the alternative, and any case authority to cite.",

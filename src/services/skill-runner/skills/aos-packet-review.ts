@@ -84,7 +84,18 @@ export const aosPacketReview = defineSkill({
   description:
     "Reviews a marriage-based adjustment of status packet (I-130, I-130A, I-485, I-864, I-693, I-765, I-131) before filing.",
   outputSchema: aosPacketReviewOutputSchema,
-  extractEscalationFlags: (output) => output.escalationFlags,
+  // Item 10 is the SKILL.md's escalation list. Item 2's blocking issues go to
+  // the attorney too, prefixed as i90-packet-review prefixes its own.
+  extractEscalationFlags: (output) => [
+    ...new Set([...output.escalationFlags, ...output.blockingIssues.map((issue) => `BLOCKING: ${issue}`)]),
+  ],
   tools: [],
+  // "Before anything" confirms the basics a packet often does not show: the
+  // immigration history behind the manner of entry and the bars, any criminal
+  // history (escalated, never resolved), and whether the marriage will be
+  // under two years old at approval (conditional residence).
+  needsNote: true,
+  notePlaceholder:
+    "Case note for Run AOS packet review (optional): the beneficiary's prior immigration history (entries, statuses, overstays, prior petitions or removals) and any arrest, charge or conviction, if not in the packet, and whether the marriage will be under two years old when the I-485 is approved.",
   applicableCaseTypes: ["i130"],
 });

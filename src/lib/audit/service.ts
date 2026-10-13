@@ -26,6 +26,12 @@ export const AUDIT_ACTIONS = {
   skillRunFailed: "skill_run.failed",
   /** A pending practice profile version was confirmed and became the active one. The value predates this list. */
   practiceProfileActivated: "practice_profile.confirm",
+  /**
+   * A user acknowledged that a practice profile version weakens an escalation rule (removes one, or turns off
+   * always escalate) when proposing it (after.stage "propose") or confirming it (after.stage "confirm");
+   * after.weakenings lists { decision, change }.
+   */
+  practiceProfileEscalationWeakeningAcknowledged: "practice_profile.escalation_weakening_acknowledged",
   /** The firm identity (letterhead details) was created or changed; after.changedFields names the fields. */
   firmIdentityUpdated: "firm_identity.update",
   /** A person was added to the firm's attorney/representative roster. */
@@ -42,6 +48,18 @@ export const AUDIT_ACTIONS = {
   firmSignaturePreviewIssued: "firm_signature.preview",
   /** A generator embedded a roster entry's signature image in a generated document (after.documentId). */
   firmSignatureApplied: "firm_signature.applied",
+  /** A client record was created (no client details are logged: the row's id only). */
+  clientCreated: "client.create",
+  /** A matter was created (after.caseType). */
+  matterCreated: "matter.create",
+  /** A client was added to a matter as a party (after.matterId, after.clientId, after.role). */
+  matterPartyAdded: "matter_party.create",
+  /** A matter's details (status, venue, circuit, court, NTA date, one-year clock date, next hearing date) were changed on the matter page; after.changedFields names the fields, before.status / after.status give the status. */
+  matterUpdated: "matter.update",
+  /** A firm attorney or owner/admin marked a legal update reviewed (after.hasNote says whether a note was given; the note itself is never logged). */
+  legalUpdateReviewed: "legal_update.review",
+  /** An owner/admin asked for a check of every legal-update source now (after.queued is false when one was already queued or running). */
+  legalUpdateCheckRequested: "legal_update.check_requested",
 } as const;
 
 export type AuditAction = (typeof AUDIT_ACTIONS)[keyof typeof AUDIT_ACTIONS];
@@ -67,7 +85,12 @@ export type AuditResourceType =
   | "skill_run"
   | "practice_profile_version"
   | "firm_identity"
-  | "firm_attorney";
+  | "firm_attorney"
+  | "client"
+  | "matter"
+  | "matter_party"
+  | "legal_update"
+  | "legal_update_run";
 
 export type AuditEvent = {
   tenantId: string;

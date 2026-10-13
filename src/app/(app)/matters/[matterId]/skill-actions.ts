@@ -2,28 +2,59 @@
 
 import { revalidatePath } from "next/cache";
 import { EDITOR_ROLES, ForbiddenRoleError, getCurrentTenant, requireRole } from "@/lib/tenant";
+import { MAX_ATTORNEY_NOTE_CHARS } from "@/lib/skill-runs/snapshot";
 import { enqueueSkillRun, retrySkillRun, SkillRunRequestError } from "@/services/skill-runner/run";
 import { getSkillModule, isSupportedSkillName } from "@/services/skill-runner/skills";
 
-const MAX_ATTORNEY_NOTE_CHARS = 20_000;
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
-export async function triggerSkillRunAction(matterId: string, skillName: string, attorneyNote?: string) {
+type ActionResult = { ok: true } | { ok: false; error: string };
+
+/**
+ * The run form's Run button: queues a run of `skillName` on the matter.
+ * Expected refusals (an unknown skill, a note over the limit, a role that may
+ * not run skills) come back as { ok: false, error } rather than as a thrown
+ * error, whose message production builds would hide; anything else still
+ * throws.
+ */
+export async function triggerSkillRunAction(
+  matterId: string,
+  skillName: string,
+  attorneyNote?: string
+): Promise<ActionResult> {
   // Server Action arguments come straight from the browser; validate them
   // against the registry instead of trusting the client's types.
-  if (!isSupportedSkillName(skillName)) {
-    throw new Error(`Unknown skill "${skillName}"`);
+  if (typeof matterId !== "string" || !UUID_RE.test(matterId)) {
+    return { ok: false, error: "Invalid matter id." };
+  }
+  if (typeof skillName !== "string" || !isSupportedSkillName(skillName)) {
+    return { ok: false, error: `Unknown skill "${String(skillName)}".` };
   }
   // Only skills that ask for a case note get one; anything else is dropped.
-  const note = getSkillModule(skillName).needsNote ? attorneyNote?.trim() || undefined : undefined;
+  const note =
+    getSkillModule(skillName).needsNote && typeof attorneyNote === "string" ? attorneyNote.trim() || undefined : undefined;
   if (note && note.length > MAX_ATTORNEY_NOTE_CHARS) {
-    throw new Error(`Case note is too long (${note.length} characters; limit ${MAX_ATTORNEY_NOTE_CHARS}).`);
+    return {
+      ok: false,
+      error: `The case note is too long (${note.length} characters; the limit is ${MAX_ATTORNEY_NOTE_CHARS}).`,
+    };
   }
 
   const { tenant, membership, userId } = await getCurrentTenant();
-  requireRole(membership, EDITOR_ROLES, "run skills");
   try {
-    await enqueueSkillRun({ tenantId: tenant.id, matterId, skillName, requestedBy: userId, attorneyNote: note });
+    requireRole(membership, EDITOR_ROLES, "run skills");
+    await enqueueSkillRun({
+      tenantId: tenant.id,
+      matterId,
+      skillName,
+      requestedBy: userId,
+      requesterRole: membership.role,
+      attorneyNote: note,
+    });
+    return { ok: true };
+  } catch (err) {
+    if (err instanceof SkillRunRequestError || err instanceof ForbiddenRoleError) return { ok: false, error: err.message };
+    throw err;
   } finally {
     // Revalidate even on failure to enqueue: a failed row still belongs in the list.
     revalidatePath(`/matters/${matterId}`);
@@ -37,7 +68,7 @@ export async function triggerSkillRunAction(matterId: string, skillName: string,
  * skills) come back as { ok: false, error } rather than as a thrown error;
  * anything else still throws.
  */
-export async function retrySkillRunAction(skillRunId: string): Promise<{ ok: true } | { ok: false; error: string }> {
+export async function retrySkillRunAction(skillRunId: string): Promise<ActionResult> {
   // Arrives from the browser: check the shape before it reaches a uuid column.
   if (typeof skillRunId !== "string" || !UUID_RE.test(skillRunId)) {
     return { ok: false, error: "Invalid run id." };
@@ -45,7 +76,12 @@ export async function retrySkillRunAction(skillRunId: string): Promise<{ ok: tru
   const { tenant, membership, userId } = await getCurrentTenant();
   try {
     requireRole(membership, EDITOR_ROLES, "retry skill runs");
-    const { matterId } = await retrySkillRun({ tenantId: tenant.id, skillRunId, requestedBy: userId });
+    const { matterId } = await retrySkillRun({
+      tenantId: tenant.id,
+      skillRunId,
+      requestedBy: userId,
+      requesterRole: membership.role,
+    });
     revalidatePath(`/matters/${matterId}`);
     return { ok: true };
   } catch (err) {

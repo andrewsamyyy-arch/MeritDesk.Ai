@@ -7,6 +7,7 @@ import {
   jsonb,
   integer,
   boolean,
+  date,
   uniqueIndex,
   index,
 } from "drizzle-orm/pg-core";
@@ -116,10 +117,12 @@ export const practiceProfileVersions = pgTable("practice_profile_versions", {
     t.tenantId,
     t.versionNumber
   ),
-  // Only one active version per tenant should exist at a time; enforced in
-  // application logic (partial unique index on status='active' is added in
-  // the RLS/constraints migration since Drizzle's pgEnum comparisons in
-  // partial index predicates require raw SQL).
+  // At most one active version per tenant (0006_rls_tenant_setting.sql).
+  // confirmVersion also serializes on the tenant's profile lock
+  // (src/lib/practice-profile/service.ts); this holds even if a path skips it.
+  oneActiveIdx: uniqueIndex("practice_profile_versions_one_active_idx")
+    .on(t.tenantId)
+    .where(sql`"status" = 'active'`),
 }));
 
 // ---------------------------------------------------------------------------
@@ -215,9 +218,9 @@ export const clients = pgTable("clients", {
 export const matters = pgTable("matters", {
   id: uuid("id").primaryKey().defaultRandom(),
   tenantId: uuid("tenant_id").notNull().references(() => tenants.id, { onDelete: "cascade" }),
-  caseType: text("case_type").notNull(), // e.g. "asylum", "i130", "vawa", "i90", "eoir_motion"
-  status: text("status").notNull().default("open"),
-  venue: text("venue"), // "asylum_office" | "eoir" | "uscis_service_center" | ...
+  caseType: text("case_type").notNull(), // one of MATTER_CASE_TYPES in src/lib/matters/case-types.ts (older rows may hold free text)
+  status: text("status").notNull().default("open"), // one of MATTER_STATUSES in src/lib/matters/details.ts
+  venue: text("venue"), // one of MATTER_VENUES in src/lib/matters/details.ts (older rows may hold free text)
   circuit: text("circuit"),
   court: text("court"),
   ntaDate: text("nta_date"),
@@ -365,6 +368,145 @@ export const auditLogs = pgTable("audit_logs", {
 }, (t) => ({
   tenantIdx: index("audit_logs_tenant_idx").on(t.tenantId),
   createdAtIdx: index("audit_logs_created_at_idx").on(t.createdAt),
+}));
+
+// ---------------------------------------------------------------------------
+// Legal-update monitoring (src/services/monitoring/): the platform version of
+// the eoir-weekly-update skill. legal_update_runs, legal_update_source_checks
+// and legal_updates are GLOBAL, one copy for every firm and not tenant data:
+// any context may read them, and only the monitor writes them, in service
+// context (withServiceContext). RLS enforces both
+// (src/db/migrations/0005_legal_updates.sql). legal_update_reviews is tenant
+// data under the usual tenant_isolation policy: which items a firm's
+// attorneys have reviewed, with their notes.
+// ---------------------------------------------------------------------------
+
+export const legalUpdateStatusEnum = pgEnum("legal_update_status", [
+  // Listed when the source was first checked: already published before the
+  // monitor started watching, so never shown or counted as new.
+  "baseline",
+  // New, waiting for its summary (the run's summary budget ran out, or the
+  // linked document has not been read yet).
+  "pending_summary",
+  // Summarized from the fetched text, with at least one passage checked
+  // against it.
+  "published",
+  // New, but no summary could be produced (shown with the quoted text only;
+  // retried by later runs up to the attempt limit).
+  "summary_failed",
+  // Read and left out under the source rules in
+  // skills-content/eoir-weekly-update/references/sources.md and routing.md
+  // (statusReason says why); listed apart, never counted as unreviewed.
+  "screened",
+  // The same document another source already listed (crossSourceKey).
+  "duplicate",
+]);
+
+/** One check of every source: the weekly schedule or an owner/admin's "Check now". */
+export const legalUpdateRuns = pgTable("legal_update_runs", {
+  id: uuid("id").primaryKey().defaultRandom(),
+  trigger: text("trigger").notNull(), // schedule | manual
+  status: text("status").notNull().default("running"), // running | completed | failed | interrupted
+  pgBossJobId: text("pg_boss_job_id"),
+  // Counts only: sources checked and failed, items new, summarized, screened, left pending.
+  totals: jsonb("totals"),
+  errorMessage: text("error_message"),
+  startedAt: timestamp("started_at", { withTimezone: true }).notNull().defaultNow(),
+  finishedAt: timestamp("finished_at", { withTimezone: true }),
+}, (t) => ({
+  startedAtIdx: index("legal_update_runs_started_at_idx").on(t.startedAt),
+}));
+
+/** What one run found at one source, so a failed or partial source is visible on its own. */
+export const legalUpdateSourceChecks = pgTable("legal_update_source_checks", {
+  id: uuid("id").primaryKey().defaultRandom(),
+  runId: uuid("run_id").notNull().references(() => legalUpdateRuns.id, { onDelete: "cascade" }),
+  source: text("source").notNull(), // a LegalUpdateSourceKey (src/services/monitoring/sources.ts)
+  // baseline (first successful check: everything listed was recorded as
+  // already published) | ok | partial | failed | not_checked
+  status: text("status").notNull(),
+  indexUrls: jsonb("index_urls").$type<string[]>().notNull().default(sql`'[]'::jsonb`),
+  itemsSeen: integer("items_seen").notNull().default(0),
+  newItems: integer("new_items").notNull().default(0),
+  revisedItems: integer("revised_items").notNull().default(0),
+  // sha256 of the listing text the parser read, to tell a quiet week from an unchanged page.
+  indexContentHash: text("index_content_hash"),
+  notes: jsonb("notes").$type<string[]>().notNull().default(sql`'[]'::jsonb`),
+  errorMessage: text("error_message"),
+  startedAt: timestamp("started_at", { withTimezone: true }).notNull().defaultNow(),
+  finishedAt: timestamp("finished_at", { withTimezone: true }),
+}, (t) => ({
+  sourceStartedIdx: index("legal_update_source_checks_source_started_idx").on(t.source, t.startedAt),
+  runIdx: index("legal_update_source_checks_run_idx").on(t.runId),
+}));
+
+export const legalUpdates = pgTable("legal_updates", {
+  id: uuid("id").primaryKey().defaultRandom(),
+  source: text("source").notNull(), // a LegalUpdateSourceKey
+  // Stable identifier within the source: "ID 4259", "PM 26-07", an FR
+  // document number, a court's docket and opinion file. A later version of
+  // the same item (its listed text changed) is a new row with the same
+  // external_id and a new content_hash, pointing back through revision_of.
+  externalId: text("external_id").notNull(),
+  // The same document listed by two sources ("fr:2026-01868"); the second is stored as a duplicate.
+  crossSourceKey: text("cross_source_key"),
+  itemType: text("item_type").notNull(), // LegalUpdateItemType
+  title: text("title").notNull(),
+  citation: text("citation"),
+  officialUrl: text("official_url").notNull(), // https, on the source's host allow list
+  listedOnUrl: text("listed_on_url").notNull(),
+  // The PDF the monitor reads before summarizing (opinions, memoranda, notices); null when the listing is enough.
+  documentUrl: text("document_url"),
+  publishedDateText: text("published_date_text"), // exactly as the source states it
+  publishedOn: date("published_on", { mode: "string" }), // the stated date, parsed; null when it does not parse
+  retrievedAt: timestamp("retrieved_at", { withTimezone: true }).notNull(),
+  contentHash: text("content_hash").notNull(),
+  // The listing's own text for the item (headnote, title, summary line),
+  // quoted verbatim apart from whitespace.
+  rawExcerpt: text("raw_excerpt").notNull(),
+  // Passages of the linked document, each one cited by the API's citation
+  // feature from the fetched PDF itself: [{ label, text, startPage, endPage }].
+  documentQuotes: jsonb("document_quotes"),
+  // Other facts the listing states (origin, case type, agencies), shown and given to the summarizer.
+  listingFacts: jsonb("listing_facts"),
+  circuit: text("circuit"), // "5" for a Fifth Circuit opinion; null otherwise
+  courtWeight: text("court_weight"), // the Weight line routing.md prescribes
+  aiSummary: text("ai_summary"),
+  summaryModel: text("summary_model"),
+  summarizedAt: timestamp("summarized_at", { withTimezone: true }),
+  topics: text("topics").array().notNull().default(sql`'{}'::text[]`), // routing.md topic keys
+  // Registered skill names this item matters to (src/services/monitoring/routing.ts).
+  affectedSkills: text("affected_skills").array().notNull().default(sql`'{}'::text[]`),
+  // Why each skill is affected, the passages the summary rests on, notes
+  // against the firm's reference text, and open questions:
+  // see LegalUpdateAnalysis in src/services/monitoring/types.ts.
+  analysis: jsonb("analysis"),
+  status: legalUpdateStatusEnum("status").notNull().default("pending_summary"),
+  statusReason: text("status_reason"),
+  summaryAttempts: integer("summary_attempts").notNull().default(0),
+  revisionOf: uuid("revision_of"),
+  firstSeenRunId: uuid("first_seen_run_id").references(() => legalUpdateRuns.id, { onDelete: "set null" }),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+}, (t) => ({
+  sourceItemHashIdx: uniqueIndex("legal_updates_source_item_hash_idx").on(t.source, t.externalId, t.contentHash),
+  statusRetrievedIdx: index("legal_updates_status_retrieved_idx").on(t.status, t.retrievedAt),
+  affectedSkillsIdx: index("legal_updates_affected_skills_idx").using("gin", t.affectedSkills),
+  crossSourceIdx: index("legal_updates_cross_source_idx").on(t.crossSourceKey),
+}));
+
+/** A firm attorney's review of one legal update (one row per firm and item; a later review replaces the note). */
+export const legalUpdateReviews = pgTable("legal_update_reviews", {
+  id: uuid("id").primaryKey().defaultRandom(),
+  tenantId: uuid("tenant_id").notNull().references(() => tenants.id, { onDelete: "cascade" }),
+  legalUpdateId: uuid("legal_update_id").notNull().references(() => legalUpdates.id, { onDelete: "restrict" }),
+  reviewedBy: text("reviewed_by").notNull(), // Clerk user id
+  note: text("note"),
+  reviewedAt: timestamp("reviewed_at", { withTimezone: true }).notNull().defaultNow(),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+}, (t) => ({
+  tenantIdx: index("legal_update_reviews_tenant_idx").on(t.tenantId),
+  tenantItemIdx: uniqueIndex("legal_update_reviews_tenant_item_idx").on(t.tenantId, t.legalUpdateId),
 }));
 
 // ---------------------------------------------------------------------------

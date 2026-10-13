@@ -103,7 +103,7 @@ export const i90FormFillInputSchema = z.object({
     .max(100)
     .optional()
     .describe(
-      "fill only: id of the roster entry (FIRM IDENTITY section) the firm_value signer_* fields describe, when the matter or the attorney's note names someone other than the default signer; omit to use the default signer"
+      "fill only: id of the roster entry (FIRM IDENTITY section) the firm_value signer_* fields describe, when the attorney's note names someone other than the default signer (never on the strength of the matter's documents alone); omit to use the default signer"
     ),
 });
 export type I90FormFillInput = z.infer<typeof i90FormFillInputSchema>;

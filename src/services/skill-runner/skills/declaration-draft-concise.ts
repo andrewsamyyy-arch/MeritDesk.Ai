@@ -134,9 +134,13 @@ export const declarationDraftConcise = defineSkill({
     "Drafts a short first-person declaration of 6 pages or fewer, centered on the fear of return, as a Word document from the client's own account, flagging every gap.",
   outputSchema: declarationDraftConciseOutputSchema,
   extractEscalationFlags: declarationDraftConciseFlags,
-  tools: ["generate_document", "render_and_qa_docx"],
+  // read_prior_skill_reports: "Note which relief is in play (from
+  // claim-evaluation if it has been run)"; that result exists only as the
+  // earlier run's report on the matter.
+  tools: ["read_prior_skill_reports", "generate_document", "render_and_qa_docx"],
   maxTokens: 128_000,
-  maxIterations: 16,
+  // The drafting budget plus the read of the earlier reports.
+  maxIterations: 18,
   needsNote: true,
   notePlaceholder:
     "Case note for Draft concise declaration (optional): interview notes or facts not in the uploaded documents, the relief in play, whether the declarant is the respondent or a witness, the declarant's language, and any one-year deadline facts.",

@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { defineSkill } from "./types";
+import { RESEARCH_FETCH_DOMAINS } from "../fetch-domains";
 
 // packet-build is the orchestrator skill: its build order runs the other
 // asylum skills in sequence (claim-evaluation, declaration-draft,
@@ -484,7 +485,11 @@ export const packetBuild = defineSkill({
   // uploaded blank or else the current one on uscis.gov (tools/
   // packet-build.ts; the model sees list_pdf_form_fields and fill_pdf_form).
   // load_companion_skill_packet_build: the companion skills the build order
-  // says to invoke when available.
+  // says to invoke when available. read_prior_skill_reports: what those
+  // skills already filed on this matter in their own runs (an element
+  // scorecard, an exhibit index, retrieved sources), for the build steps to
+  // start from instead of re-deriving; a companion's Word draft is a matter
+  // document.
   tools: [
     "fetch_uscis_page",
     "generate_document",
@@ -492,13 +497,16 @@ export const packetBuild = defineSkill({
     "list_pdf_form_fields_packet_build",
     "fill_pdf_form_packet_build",
     "load_companion_skill_packet_build",
+    "read_prior_skill_reports",
   ],
   // Step 3 must report only real, retrieved sources. DOS and HRW are its
   // priority, not its limit, and the firm's accepted source tiers come from
-  // the practice profile, so no domain allow list (2.4). Fetched pages are
+  // the practice profile, so search stays open (2.4). web_fetch opens the
+  // country-conditions and legal-authority hosts in fetch-domains.ts only,
+  // since the run reads the whole asylum file. Fetched pages are
   // capped below the default: this run also carries the matter's documents,
   // the companion skills, the I-589 field list and rendered pages.
-  serverTools: ["web_search", { name: "web_fetch", maxContentTokens: 20_000 }],
+  serverTools: ["web_search", { name: "web_fetch", maxContentTokens: 20_000, allowedDomains: RESEARCH_FETCH_DOMAINS }],
   // The declaration (and a brief) go to generate_document whole, in one
   // turn, and the final report carries a full I-589 answer table.
   maxTokens: 128_000,

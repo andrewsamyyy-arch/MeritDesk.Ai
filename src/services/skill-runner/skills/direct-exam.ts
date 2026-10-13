@@ -273,23 +273,27 @@ export const directExam = defineSkill({
   extractEscalationFlags: directExamEscalationFlags,
   // The SKILL.md delivers two Word files and cites no authority (its element
   // map and craft rules are self-contained, and the circuit comes from the
-  // practice profile), so no web or fetch tool.
-  tools: ["generate_document", "render_and_qa_docx"],
+  // practice profile), so no web or fetch tool. read_prior_skill_reports:
+  // "Before anything" pulls claim-evaluation's element scoring and
+  // evidence-organizer's exhibit index (also a Tier One item), which exist
+  // only as those runs' reports; the bench memo whose section 5 the numbers
+  // must match is a generated Word file, so a matter document.
+  tools: ["read_prior_skill_reports", "generate_document", "render_and_qa_docx"],
   // A full question set with four labeled lines under every question runs
   // long, and each version goes to generate_document in one turn.
   maxTokens: 128_000,
   // Two documents: draft, render, fix and render each, then submit, with
   // room for the 20-page render limit on a long counsel script.
   maxIterations: 24,
-  // "Before anything" pulls from claim-evaluation's element scoring,
-  // evidence-organizer's exhibit index (also a Tier One item) and bench-memo
-  // section 5. A run reads only the matter's documents and this note: a bench
-  // memo generated here is a matter document, but claim-evaluation and
-  // evidence-organizer generate none, so their results exist only as those
-  // runs' reports. The note asks for them, and for the Tier One records to
-  // be uploaded; without them the run drafts from the record with brackets.
+  // The Intake Tier One items the record rarely shows, and the Tier One
+  // records to upload; without them the run drafts from the record with
+  // brackets. The other skills' reports come from read_prior_skill_reports.
   needsNote: true,
   notePlaceholder:
-    "Case note for Draft direct exam (optional): who is testifying (the respondent, or a witness and their relationship); the relief sought; the protected grounds and the particular social group formulation word for word; the cross attacks you expect; hearing date, court and judge; interpreter language and dialect; whether the judge takes direct in full or lets the declaration carry, and any time limit; which witnesses testify and in what order; corroboration that could not be obtained and why; and the claim-evaluation element scoring, the evidence-organizer exhibit index with tabs and page ranges, and the bench memo's section 5 question numbers, if they are not in the uploaded documents (this run cannot read other runs' reports). Upload the signed declaration, the applications as filed, and every prior sworn statement (credible or reasonable fear interview, asylum office interview and notes, airport or secondary inspection statement, any prior application).",
-  applicableCaseTypes: ["asylum_defensive", "withholding_cat", "cancellation"],
+    "Case note for Draft direct exam (optional): who is testifying (the respondent, or a witness and their relationship); the relief sought; the protected grounds and the particular social group formulation word for word; the cross attacks you expect; hearing date, court and judge; interpreter language and dialect; whether the judge takes direct in full or lets the declaration carry, and any time limit; which witnesses testify and in what order; and corroboration that could not be obtained and why. Upload the signed declaration, the applications as filed, and every prior sworn statement (credible or reasonable fear interview, asylum office interview and notes, airport or secondary inspection statement, any prior application).",
+  // Any matter that can be in removal proceedings, as for the other EOIR
+  // skills (eoir-motion-self-review): testimony before the judge can follow
+  // from a VAWA or I-130 matter too. Affirmative asylum and I-90 matters are
+  // not before EOIR.
+  applicableCaseTypes: ["asylum_defensive", "withholding_cat", "cancellation", "vawa", "i130"],
 });

@@ -126,7 +126,7 @@ export const eoirWrittenPleadingsConfigSchema = z.object({
     .string()
     .optional()
     .describe(
-      "id of the roster entry (FIRM IDENTITY section) who signs and serves, when the matter or the attorney's note names someone other than the default signer; omit to use the default signer"
+      "id of the roster entry (FIRM IDENTITY section) who signs and serves, when the attorney's note names someone other than the default signer (never on the strength of the matter's documents alone); omit to use the default signer"
     ),
   // The firm's script leaves the pleadings' signature line bare for an ink
   // signature, and a run cannot put Step 3's question round to the attorney,
@@ -357,5 +357,10 @@ export const eoirWrittenPleadings = defineSkill({
   needsNote: true,
   notePlaceholder:
     "Case note for Draft written pleadings (optional): from ACIS, the date the NTA was filed, the Immigration Judge and the next hearing (or that none has issued); whether there is an I-94; any allegation to deny or charge to contest; a country of removal to designate; relief beyond the standard set (adjustment, or cancellation or waiver with the INA section); the interpreter language, hours estimate and signature date if not the defaults; and the signing attorney if not the default signer, and whether the pleadings should carry their signature (otherwise the signature line is left blank for ink).",
-  applicableCaseTypes: ["asylum_defensive", "withholding_cat", "cancellation"],
+  // Any matter that can be in removal proceedings, as for the other EOIR
+  // skills (eoir-motion-self-review): a VAWA or I-130 matter can be before
+  // the court on an NTA too, and the case note lists adjustment and
+  // cancellation among the relief to plead. Affirmative asylum and I-90
+  // matters are not before EOIR.
+  applicableCaseTypes: ["asylum_defensive", "withholding_cat", "cancellation", "vawa", "i130"],
 });

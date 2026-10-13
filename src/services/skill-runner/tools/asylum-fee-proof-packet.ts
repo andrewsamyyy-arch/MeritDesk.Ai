@@ -10,9 +10,10 @@ import { documents } from "@/db/schema";
 import { createGeneratedDocument, getMatterDocument } from "@/lib/documents/service";
 import { detectFileKind } from "@/lib/documents/file-kind";
 import { getSignerSignature, recordFirmSignatureApplied } from "@/lib/firm-identity/service";
-import { defaultSigner, type FirmIdentitySnapshotAttorney } from "@/lib/firm-identity/schema";
+import type { FirmIdentitySnapshotAttorney } from "@/lib/firm-identity/schema";
 import { getObjectBytes } from "@/lib/s3";
-import { execUntrusted, readToolOutput } from "@/services/sandbox/untrusted-exec";
+import { execUntrusted, readToolOutput, TOOL_OUTPUT_LIMITS, writeWorkFile } from "@/services/sandbox/untrusted-exec";
+import { libreOfficeSlots } from "@/services/queue/concurrency";
 import { cleanupWorkDir, DOCX_TEMPLATES_DIR, rasterizePdfPages } from "@/services/docx-generator/generate";
 import { toJsonSchemaObject } from "../json-schema";
 import {
@@ -23,6 +24,7 @@ import {
 } from "../skills/asylum-fee-proof-packet";
 // Types only: tools.ts imports this module for its registry.
 import type { SkillTool, ToolExecutionContext } from "../tools";
+import { resolveSigner, signatureImagesAllowed, SIGNATURE_IMAGE_WITHHELD_NOTE } from "./shared/signer";
 
 /**
  * asylum-fee-proof-packet's packet builder, exposed to the model as
@@ -228,7 +230,10 @@ function describeExecError(err: unknown): string {
 
 /** Runs the packet script sandboxed in workDir and returns the JSON object it printed. */
 async function runFeePacketScript(args: string[], workDir: string, timeoutMs: number): Promise<unknown> {
-  const { stdout } = await execUntrusted("python3", [SCRIPT_PATH, ...args], { workDir, timeoutMs });
+  // "build" starts LibreOffice itself (fee_packet.py to_pdf), so it holds a
+  // LibreOffice slot (src/services/queue/concurrency.ts) for the whole script.
+  const run = () => execUntrusted("python3", [SCRIPT_PATH, ...args], { workDir, timeoutMs });
+  const { stdout } = args[0] === "build" ? await libreOfficeSlots().run(run) : await run();
   const start = stdout.indexOf("{");
   const end = stdout.lastIndexOf("}");
   if (start === -1 || end < start) throw new Error(`fee_packet.py ${args[0]} printed no report: ${stdout.slice(0, 500)}`);
@@ -373,10 +378,12 @@ type CompletedPacketSpec = {
 /**
  * The full config from the model's content and the run's firm identity
  * (ctx.firmIdentity, the snapshot its prompt shows): the counsel block and the
- * signer are always the server's. The signer is the roster entry the model
- * names by id, or the default signer; their stored signature image goes on
- * the signature lines, or a /s/ line when none is on file, or blank lines when
- * the model asks for an ink signature. Missing identity details print as
+ * signer are always the server's. The signer is the default signer, or the
+ * roster entry the model names by id when the case note names that person too
+ * (resolveSigner, tools/shared/signer.ts); their stored signature image goes
+ * on the signature lines when the run was queued by an owner/admin or
+ * attorney, otherwise a /s/ line (as when none is on file), or blank lines
+ * when the model asks for an ink signature. Missing identity details print as
  * bracketed placeholders and are named in the notes so the report flags them.
  */
 async function completePacketSpec(
@@ -387,15 +394,11 @@ async function completePacketSpec(
   const identity = ctx.firmIdentity;
   const { order, signer_attorney_id: requestedSignerId, wet_signature: wetSignature } = content;
 
-  let signer = defaultSigner(identity);
-  if (requestedSignerId?.trim()) {
-    signer = identity?.attorneys.find((a) => a.id === requestedSignerId.trim()) ?? null;
-    if (!signer) {
-      return {
-        error: `signer_attorney_id "${requestedSignerId}" is not on this firm's roster. Use an id from the FIRM IDENTITY section, or leave it out to use the default signer.`,
-      };
-    }
-  }
+  // The default signer, or another roster member only when the case note names them (tools/shared/signer.ts).
+  const chosen = resolveSigner(ctx, requestedSignerId, "signer_attorney_id");
+  if ("error" in chosen) return chosen;
+  const signer = chosen.signer;
+  const imageAllowed = signatureImagesAllowed(ctx);
 
   const placeholders: string[] = [];
   const orPlaceholder = (value: string | null | undefined, placeholder: string): string => {
@@ -425,7 +428,7 @@ async function completePacketSpec(
     };
   } else {
     signerFields = { ...signerLines(signer, orPlaceholder), signature: wetSignature ? "blank" : "conformed" };
-    if (!wetSignature && signer.hasSignature) {
+    if (!wetSignature && signer.hasSignature && imageAllowed) {
       let stored;
       try {
         stored = await getSignerSignature(ctx.tenantId, signer.id);
@@ -471,6 +474,7 @@ async function completePacketSpec(
     `The app printed the counsel block of ${firmFields.name} and signed for ${signerFields.name} with ${SIGNATURE_DESCRIPTIONS[signerFields.signature]}.`,
     `Today's date (US Central time) is ${today}; judge the deadlines (Step 5) from it.`,
   ];
+  if (signer?.hasSignature && !wetSignature && !imageAllowed) notes.push(SIGNATURE_IMAGE_WITHHELD_NOTE);
   if (datedToday) {
     notes.push(
       `sign_date was left out, so the packet is dated ${today}; report that as signDate and list it under defaultsUsed.`
@@ -626,9 +630,10 @@ async function executeBuildFeePacket(input: unknown, ctx: ToolExecutionContext) 
 
     const completed = await completePacketSpec(content, order !== null, ctx);
     if ("error" in completed) return { content: completed.error, isError: true };
-    if (order) await fs.writeFile(path.join(workDir, ORDER_FILE), order.bytes);
-    if (completed.signature) await fs.writeFile(path.join(workDir, completed.signature.fileName), completed.signature.bytes);
-    await fs.writeFile(path.join(workDir, CONFIG_FILE), JSON.stringify(completed.spec, null, 2), "utf-8");
+    // The read step ran sandboxed in this directory: never write through what it may have left.
+    if (order) await writeWorkFile(workDir, ORDER_FILE, order.bytes);
+    if (completed.signature) await writeWorkFile(workDir, completed.signature.fileName, completed.signature.bytes);
+    await writeWorkFile(workDir, CONFIG_FILE, JSON.stringify(completed.spec, null, 2));
 
     // Step 4: build.
     let report: BuildReport;
@@ -641,8 +646,10 @@ async function executeBuildFeePacket(input: unknown, ctx: ToolExecutionContext) 
     }
 
     const pdfPath = path.join(workDir, `${OUTPUT_STEM}.pdf`);
-    const pdfBytes = await readToolOutput(pdfPath);
-    const docxBytes = await readToolOutput(path.join(workDir, `${OUTPUT_STEM}.docx`));
+    const pdfBytes = await readToolOutput(pdfPath, { maxBytes: TOOL_OUTPUT_LIMITS.document });
+    const docxBytes = await readToolOutput(path.join(workDir, `${OUTPUT_STEM}.docx`), {
+      maxBytes: TOOL_OUTPUT_LIMITS.document,
+    });
     let pageImagePaths: string[];
     try {
       pageImagePaths = await rasterizePdfPages(workDir, pdfPath);
@@ -729,7 +736,7 @@ export const buildFeePacketTool: SkillTool = {
       "It stands in for the skill's shell steps, which cannot run here: Step 1 (the skill folder and the working copy of the script), Step 2 (fee_packet.py read) and Step 4 (writing config.json and running fee_packet.py build). " +
       "Input: the Step 4 config fields, except that the receipt and the order are the matter documents that hold them (receipt_document, order.document: the document's id, or its file name exactly as its label shows it) instead of receipt_pdf and order.pdf, and that out_dir, signature and signature_png are left out. Only PDFs on this matter that passed the malware scan can be attached. " +
       "Leave sign_date out to date the packet today (Step 3's default): the app fills in today's date and reports it, with the default court heading and DHS service block when court_city or dhs_lines is left out. " +
-      "The app prints the counsel block and the signature blocks from the firm identity in the FIRM IDENTITY section, not from the skill text: the firm's name, address, office phone, fax (only when one is on file) and email, and the signer, who is the default signer unless you pass signer_attorney_id for another roster member the matter or the attorney's note names. The signature lines carry the signer's signature image when one is on file, otherwise a /s/ line; wet_signature true leaves them blank for an ink signature. " +
+      "The app prints the counsel block and the signature blocks from the firm identity in the FIRM IDENTITY section, not from the skill text: the firm's name, address, office phone, fax (only when one is on file) and email, and the signer, who is the default signer unless you pass signer_attorney_id for another roster member the attorney's note names (a name found only in the matter's documents is refused). The signature lines carry the signer's signature image when one is on file, otherwise a /s/ line; wet_signature true leaves them blank for an ink signature. " +
       "Before building, the app reads the receipt as fee_packet.py read does and refuses a config whose A-number, tracking ID, payment date, amount or fee kind differs from it; an A-number that differs means the wrong receipt or the wrong client: do not change it, ask the attorney in your report. " +
       "Returns the PDF's and the Word file's document_id, the receipt as read, and the Step 5 build report (pages, index, page_number_problems, a_number_mentions, tracking_id_in_letter, special_characters, warnings, plus firm_fax_mentions and retired_fax_mentions for the fax check). " +
       "Then call render_and_qa_docx with the PDF's document_id to look at every page. Each call stores a new pair of documents: rebuild only to fix a problem, and report only the final pair.",

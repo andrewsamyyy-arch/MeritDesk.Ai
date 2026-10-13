@@ -5,7 +5,7 @@ the firm's Claude Skills (see `skills-content/`). See `.claude/plans/` (in the
 session that built this) for the original architecture plan — this README is
 the practical "how do I actually run this" companion.
 
-I (Claude) can write and test the code, but I can't create accounts, agree to
+I (Claude) can write, type-check and build the code, but I can't create accounts, agree to
 terms, or enter payment details on your behalf — those steps below are yours.
 
 ## 1. Create the external accounts
@@ -16,9 +16,63 @@ are enough to develop against; costs only show up as you get real usage.
 ### Neon (Postgres database)
 
 1. Create an account at neon.tech and a new project.
-2. Copy the **pooled** connection string (Dashboard → Connection Details →
-   "Pooled connection").
-3. Paste it into `.env.local` as `DATABASE_URL`.
+2. The project's default role owns the database and runs the migrations.
+   The app and the worker must not use it: create a separate runtime role
+   as described in "Database roles" below.
+3. In `.env.local`, set `MIGRATION_DATABASE_URL` to the owner role's
+   connection string, `DATABASE_URL` to the runtime role's **pooled**
+   connection string (Dashboard, Connection Details, "Pooled connection"),
+   and `QUEUE_DATABASE_URL` to the runtime role's **direct** (non-pooled)
+   one.
+
+### Database roles
+
+Row-level security is the second layer of tenant isolation (every query
+also filters by tenant in code), and Postgres never applies it to a
+superuser or to a role with `BYPASSRLS`. Neon's project owner role may be
+such a role. So the app connects as its own role, and the owner role is
+kept for migrations:
+
+- `src/db/client.ts` checks the role behind `DATABASE_URL` before the first
+  query (the worker at startup, logging `[worker] database role: subject to
+  row-level security`; the web app on its first request) and refuses to run
+  anything as a superuser or a `BYPASSRLS` role, with an error that names
+  the role.
+- `npm run db:migrate` (and `drizzle-kit`) connect with
+  `MIGRATION_DATABASE_URL`, falling back to `DATABASE_URL` when it is not
+  set, which works only while `DATABASE_URL` is still the owner role.
+- `npm run db:seed-skills` uses `DATABASE_URL`, like the app.
+- pg-boss (`QUEUE_DATABASE_URL`) needs a direct connection, not Neon's
+  pooled one (PgBouncer in transaction mode), for its own schema and
+  maintenance queries. It creates and owns a `pgboss` schema on first
+  start, so the role it connects as needs `CREATE` on the database. Use the
+  runtime role here too, so the web app holds no owner credentials.
+
+Create the runtime role once, in Neon's SQL Editor connected as the owner
+role (the default `neondb_owner` and database `neondb` below; use your
+names). Create it with SQL rather than in the Neon Console, so it holds
+only the privileges granted here (a role created in the Console may be
+given Neon's administrative role):
+
+```sql
+CREATE ROLE app_runtime WITH LOGIN PASSWORD '<a long random password>'
+  NOSUPERUSER NOBYPASSRLS NOCREATEROLE NOCREATEDB;
+GRANT CONNECT, CREATE ON DATABASE neondb TO app_runtime;  -- CREATE: pg-boss's own schema
+GRANT USAGE ON SCHEMA public TO app_runtime;
+-- Tables the migrations create later, as the owner role:
+ALTER DEFAULT PRIVILEGES FOR ROLE neondb_owner IN SCHEMA public
+  GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO app_runtime;
+-- Tables that already exist (run again after a migration created tables
+-- before the line above was in place):
+GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO app_runtime;
+```
+
+The runtime role owns no table, so `FORCE ROW LEVEL SECURITY` is not even
+needed for it; it gets row access only. `audit_logs` refuses UPDATE and
+DELETE by trigger for every role; `REVOKE UPDATE, DELETE ON audit_logs FROM
+app_runtime;` adds a second refusal if you want one. To confirm the setup,
+connect as the runtime role and run `SELECT rolsuper, rolbypassrls FROM
+pg_roles WHERE rolname = current_user;` (both false).
 
 ### Clerk (authentication + multi-tenant organizations)
 
@@ -32,15 +86,23 @@ are enough to develop against; costs only show up as you get real usage.
    - `org:read_only`
 
    What each role may do is enforced in every Server Action
-   (`requireRole` in `src/lib/tenant.ts`): owner/admin, attorney and
-   paralegal may create matters, clients and parties, upload and rescan
-   documents, run and retry skills, and draft the practice profile; only
-   owner/admin and attorney may confirm a practice profile version (it
-   becomes part of every later skill run's prompt) and edit the firm
-   identity on the Firm page (letterhead, attorney roster, signature images). `read_only` may open
-   pages and download clean documents, nothing else. Any other Clerk role,
-   including Clerk's default `org:member`, is stored as `read_only`, so give
-   new members one of the four roles above.
+   (`requireRole` in `src/lib/tenant.ts`), with the role read from the
+   user's Clerk session on each request, so a role change in Clerk applies
+   as soon as the user's session token carries it, whatever the webhook
+   below does: owner/admin, attorney and
+   paralegal may create matters, clients and parties, edit matter details,
+   upload and rescan documents, run and retry skills, and draft the
+   practice profile; only owner/admin and attorney may confirm a practice
+   profile version (it becomes part of every later skill run's prompt),
+   edit the firm identity on the Firm page (letterhead, attorney roster,
+   signature images) and mark legal updates reviewed; only owner/admin may
+   start a legal-update check outside the weekly schedule. `read_only` may
+   open pages and download clean documents, nothing else. Any other Clerk role,
+   including Clerk's default `org:member`, is treated as `read_only`, so give
+   new members one of the four roles above. A skill run records the role of
+   the user who queued it, and only runs queued by an owner/admin or attorney
+   put a stored signature image on a generated document (see "Firm
+   identity").
 4. Copy the publishable key and secret key into `.env.local` as
    `NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY` and `CLERK_SECRET_KEY`.
 5. Once you have a public URL for the app (even a temporary tunnel while
@@ -58,9 +120,42 @@ are enough to develop against; costs only show up as you get real usage.
    version it read, and downloads and skill runs read only that version, so
    a file put again through a still-valid upload URL after its scan is
    never served. Without versioning every upload ends "Not scanned".
-2. Create an IAM user (or role) with `s3:PutObject`, `s3:GetObject` and
+2. Encryption: set the bucket's default encryption to SSE-KMS. The app
+   asks for SSE-KMS (`x-amz-server-side-encryption: aws:kms`, no key named)
+   on every object it writes, browser uploads included. To refuse any write
+   without it, add this statement to the bucket policy:
+   ```json
+   {
+     "Sid": "DenyWritesWithoutKms",
+     "Effect": "Deny",
+     "Principal": "*",
+     "Action": "s3:PutObject",
+     "Resource": "arn:aws:s3:::<bucket>/*",
+     "Condition": { "StringNotEquals": { "s3:x-amz-server-side-encryption": "aws:kms" } }
+   }
+   ```
+3. CORS: the browser uploads straight to S3 with a presigned PUT that
+   sends `Content-Type` and the encryption header (signed as part of the
+   URL, so S3 refuses the PUT without it). Add a CORS rule allowing exactly
+   that from the app's origins:
+   ```json
+   [
+     {
+       "AllowedOrigins": ["https://<web-app-name>.fly.dev", "http://localhost:3000"],
+       "AllowedMethods": ["PUT"],
+       "AllowedHeaders": ["content-type", "x-amz-server-side-encryption"],
+       "MaxAgeSeconds": 3000
+     }
+   ]
+   ```
+   Downloads and signature previews open their presigned URLs directly
+   (a new tab, an image), so they need no CORS rule.
+4. Create an IAM user (or role) with `s3:PutObject`, `s3:GetObject` and
    `s3:GetObjectVersion` scoped to that bucket, and its access key pair.
-3. Fill in `.env.local`: `AWS_REGION`, `AWS_ACCESS_KEY_ID`,
+   If the objects end up under a customer managed KMS key, also give it
+   `kms:GenerateDataKey` and `kms:Decrypt` on that key (uploads and reads
+   are signed with this user's credentials).
+5. Fill in `.env.local`: `AWS_REGION`, `AWS_ACCESS_KEY_ID`,
    `AWS_SECRET_ACCESS_KEY`, `S3_DOCUMENTS_BUCKET`.
 
 ### Anthropic (the Skill Runner)
@@ -86,7 +181,9 @@ Copy `.env.example` to `.env.local` and fill in all of the above.
 
 ```bash
 npm install
-npm run db:migrate       # creates tables + row-level security policies
+npm run db:migrate       # creates tables + row-level security policies, as the owner
+                         # role (MIGRATION_DATABASE_URL); then grant the runtime role
+                         # its access (see "Database roles") if you have not yet
 npm run db:seed-skills   # inserts a new skill_definitions version for each registered
                          # skill whose SKILL.md or references changed; safe to re-run
 npm run dev
@@ -133,11 +230,15 @@ Then:
    runs write placeholders such as [FIRM NAME] and flag the gap (see
    "Firm identity" below).
 5. Create a matter, add a client as a party, upload its documents, and run
-   a skill from the matter page (the buttons are grouped by category, and
-   those suited to the matter's case type come first). Most skills offer an
-   optional case note for what the uploaded documents will not show (for
-   **I-130 expedite build**, the I-797C receipt details and the urgency, in
-   your own words); its placeholder says what to include.
+   a skill from the matter page: skills built for the matter's case type
+   come first, grouped by category, and the rest are under Other skills.
+   Choosing one opens its run form, which shows the skill's description,
+   any similar skills to compare, warnings about anything that will limit
+   the run (documents not scanned yet, no confirmed practice profile,
+   incomplete firm identity for drafting skills), and what the optional
+   case note should include (every skill offers one; for **I-130 expedite
+   build**, the I-797C receipt details and the urgency, in your own words).
+   Each completed run shows its escalation flags above the report.
 
 ### Type checking and lint
 
@@ -170,15 +271,68 @@ the skill runner's modules import `server-only`, which throws under plain
 Node unless that condition is set. `npm run worker` uses `tsx watch
 --conditions=react-server` (restarts on file changes); `Dockerfile.worker`
 uses `node --conditions=react-server --import tsx`, so Node itself is the
-process that receives the stop signal. Queues are created on first
-connection (`src/services/queue/boss.ts`).
+process that receives the stop signal, and `npm run worker:start` runs it
+the same way locally (no restart on file changes, but Ctrl+C gets the
+graceful shutdown described below). Queues are created on first
+connection (`src/services/queue/boss.ts`); the legal-update queue is
+created by `src/services/queue/monitoring-jobs.ts` wherever it is used.
+
+### Worker concurrency
+
+One worker process works on several jobs at once. Each limit is an
+environment variable; `fly.worker.toml` sets them in `[env]`, next to the
+VM size chosen for them, and the defaults below apply when one is unset:
+
+| Variable | Default | Limits |
+| --- | --- | --- |
+| `SKILL_RUN_CONCURRENCY` | 4 (1 to 16) | skill runs in progress |
+| `SKILL_RUN_TENANT_CONCURRENCY` | half of `SKILL_RUN_CONCURRENCY`, rounded up (2) | one tenant's skill runs in progress |
+| `DOCUMENT_INGEST_CONCURRENCY` | 2 (1 to 8) | upload scan and extraction jobs in progress |
+| `DOCUMENT_INGEST_TENANT_CONCURRENCY` | half of `DOCUMENT_INGEST_CONCURRENCY`, rounded up (1) | one tenant's upload jobs in progress |
+| `LIBREOFFICE_CONCURRENCY` | 2 (1 to 8) | LibreOffice conversions at once, across all jobs |
+| `MALWARE_SCAN_CONCURRENCY` | 1 (1 to 4) | `clamscan` runs at once, across all jobs |
+
+An invalid value is logged and replaced by the default; the worker logs
+the limits it uses at startup (`[worker] concurrency: ...`).
+
+- **Slots.** pg-boss starts `SKILL_RUN_CONCURRENCY` pollers on the
+  skill-run queue (`localConcurrency` in `src/worker.ts`), each working one
+  job at a time, and `DOCUMENT_INGEST_CONCURRENCY` on the upload queue, so
+  a new upload is never stuck behind long drafting runs. The stuck-run
+  sweep and the weekly legal-update check each have their own poller, so
+  they run on schedule even when every slot is busy.
+- **Per-tenant fairness.** Jobs are sent with their tenant as the pg-boss
+  group, and the worker caps each tenant's jobs in progress
+  (`localGroupConcurrency`). A firm at its limit gets no further slot until
+  one of its jobs ends: its other runs stay `queued`, in order, while other
+  firms' runs start, so one firm's backlog never takes every slot. The
+  limit is counted in the worker process, which makes it exact with the one
+  worker machine this deploy runs; with more machines, each applies it. A
+  job queued without a group (by a web app deployed before this change) is
+  not limited, and the worker logs a warning when it starts one.
+- **Memory-heavy tools.** LibreOffice (document previews, the fee packet's
+  PDF) and `clamscan` (upload scans, the form tools' downloaded blank
+  forms) hold an in-process slot while they run
+  (`src/services/queue/concurrency.ts`), so jobs that reach them at the
+  same time take turns instead of exhausting memory. A wait is logged
+  (`[limits] waiting for a LibreOffice slot ...`) and does not count
+  against the tool's own timeout. Every LibreOffice conversion already uses
+  its own profile directory inside its job's temporary directory, so
+  concurrent conversions never share one.
+- **Heartbeats and shutdown** are per job: each job in progress refreshes
+  its own heartbeat, and a shutdown waits for every slot's job (see below).
+- **Raising the limits.** Raise the VM's memory first: `fly.worker.toml`
+  has the memory budget behind the defaults. More concurrent runs also
+  mean more concurrent requests to the Anthropic API, so the organization's
+  API rate limits bound how high `SKILL_RUN_CONCURRENCY` can usefully go.
 
 ### Stuck runs, Retry, and worker shutdown
 
 - **Retry.** Every failed run has a Retry button. It queues a new run (a
-  new row; the failed one stays in the list, and the new one is marked
-  "(retry)") of the same skill with the same case note, on the matter's
-  current documents and practice profile and the skill's latest version.
+  new row; the failed one stays in the list, and the new one carries a
+  Retry badge and links back to it) of the same skill with the same case
+  note, on the matter's current documents, the current practice profile
+  and legal updates, and the skill's latest version.
   The link is stored as `input_snapshot.retryOfRunId`. Only a failed run
   can be retried, and only once at a time: a second Retry while the first
   is still queued or running is refused.
@@ -206,14 +360,17 @@ connection (`src/services/queue/boss.ts`).
 - **Graceful shutdown.** On SIGTERM or SIGINT (Fly sends `kill_signal`
   when it stops the machine for a deploy or restart) the worker stops
   taking jobs, waits up to 90 seconds (`WORKER_SHUTDOWN_GRACE_SECONDS`,
-  optional, 1 to 280) for jobs in progress, then stops pg-boss cleanly:
+  optional, 1 to 280) for every job in progress, then stops pg-boss cleanly:
   upload scans still running go back on the queue (they have retries), and
   skill runs still running are marked failed with "interrupted by a worker
   shutdown, use Retry". A second signal stops waiting. `fly.worker.toml`
   sets `kill_signal = "SIGTERM"` and `kill_timeout = 120` (Fly's defaults
   are SIGINT and 5 seconds). Locally, `tsx watch` kills the worker 5
   seconds after a restart or Ctrl+C, so a run in progress then is failed by
-  the sweep a few minutes later instead.
+  the sweep a few minutes later instead; `npm run worker:start` shuts down
+  the way the deployed worker does. A legal-update check still running at
+  shutdown is closed as interrupted by the next check, which keeps every
+  item already recorded.
 - **Runs only move forward:** queued, then running, then completed or
   failed. Once a run is failed (by the sweep or a shutdown), a worker that
   was somehow still working on it cannot flip it to completed; it logs that
@@ -235,11 +392,18 @@ the change it records, through `recordAuditEvent` in
 | `skill_run.completed` | the worker records a run's report | `system:skill-run-worker` |
 | `skill_run.failed` | a run is marked failed (`after.reason`: `run_error`, `enqueue_failed`, `stuck_running`, `worker_stopped`, `never_started`, `worker_shutdown`) | `system:skill-run-worker`, `system:skill-run-queue`, `system:stuck-run-sweeper` or `system:worker-shutdown` |
 | `practice_profile.confirm` | a practice profile version is confirmed and becomes active (value kept from before this list) | the confirming user |
+| `practice_profile.escalation_weakening_acknowledged` | a practice profile version that removes an escalation rule or turns off always escalate is proposed or confirmed with the acknowledgment ticked (`after.stage`: `propose` or `confirm`; `after.weakenings` lists each decision and change) | the proposing or confirming user |
 | `firm_identity.update` | the firm's letterhead details are created or changed (`after.changedFields` names the fields) | the user |
 | `firm_attorney.create` / `.update` / `.delete` | a roster entry is added, changed (including becoming or ceasing to be the default signer) or removed | the user |
 | `firm_signature.upload` / `.remove` | a signature image is stored (with its sha256, type, size and dimensions) or removed | the user |
 | `firm_signature.preview` | a 60-second preview URL for a signature image is issued | the user |
 | `firm_signature.applied` | a generator embeds a signature image in a generated document (`after.documentId`, `after.skillRunId`) | `system:skill-run-worker` |
+| `client.create` | a client record is created (the row's id only, no client details) | the user |
+| `matter.create` | a matter is created (`after.caseType`) | the user |
+| `matter_party.create` | a client is added to a matter (`after.matterId`, `after.clientId`, `after.role`) | the user |
+| `matter.update` | a matter's details (status, venue, circuit, court, NTA date, one-year clock date, next hearing date) are changed on the matter page (`after.changedFields` names the fields; `before.status` / `after.status`) | the user |
+| `legal_update.review` | an attorney or owner/admin marks a legal update reviewed (`after.hasNote`; the note is never logged) | the user |
+| `legal_update.check_requested` | an owner/admin asks for a legal-update check now (`after.queued`) | the user |
 
 Every row has the tenant, the actor (a Clerk user id, or a `system:` id for
 what the app does itself, with the user the run was for in
@@ -260,7 +424,9 @@ The worker's job (`src/services/ingest/ingest.ts`) then:
    versioning gives no version to pin, so the file is marked "error"
    without scanning.
 2. Scans it with ClamAV (`clamscan`, with `--alert-exceeds-max` so a file too
-   big to scan fully is reported, not passed). The result goes in
+   big to scan fully is reported, not passed; `runClamScan` in
+   `src/services/ingest/clamav.ts`, which the form tools also use for blank
+   forms they download from uscis.gov). The result goes in
    `documents.malware_scan_status`: `clean`, `infected` (with the signature in
    `ingestion_note`), or `error` when the scan couldn't run. A missing
    scanner or signature database is always `error`, never `clean`. A clean
@@ -289,15 +455,34 @@ written, and queued for text extraction only.
 
 **Sandbox.** Every tool that reads uploaded or generated bytes (`clamscan`,
 `pdfinfo`, `pdftotext`, python-docx, LibreOffice, `pdftoppm`, the Python
-document generators) runs through `src/services/sandbox/untrusted-exec.ts`:
+document generators) runs through `src/services/sandbox/untrusted-exec.ts`,
 with an environment holding no secrets (no database URLs, API keys or AWS
-keys), and on the worker image as an unprivileged user (`doctools`, via
-`setpriv`) with no network (`unshare --net`). `Dockerfile.worker` sets
-`UNTRUSTED_TOOLS_SANDBOX=required`, so a worker that cannot set that up
-refuses to run the tools instead of running them with its own authority;
-the worker logs the sandbox it got at startup
-(`[ingest] untrusted-tool sandbox: isolated ...`). Files the tools write are
-read back only if they are plain files the sandbox user created.
+keys). On the worker image each call also runs:
+
+- as an unprivileged user leased for that call alone from a pool of 24
+  (`doctools0` to `doctools23`, uids from 10001, each with its own group;
+  `UNTRUSTED_TOOLS_UID` and `UNTRUSTED_TOOLS_UID_COUNT` in
+  `Dockerfile.worker`), via `setpriv`, so two jobs running at once (two
+  firms' uploads or drafts) never share an identity. With more calls at
+  once than users, a call waits for one;
+- in new network and PID namespaces (`unshare --net --pid --kill-child`):
+  no network, and every process the tool starts dies with it, on exit or
+  timeout. Any process still running as the leased user afterwards is
+  killed before the user goes back to the pool;
+- under `prlimit` limits: no file over 1 GB, at most 256 processes and
+  threads.
+
+A job's work directory belongs to root and the leased user's group only
+while that call runs, and to root alone (mode 0700) between calls, so no
+other pool user can enter it; it is handed over without following links.
+Files the tools write are read back only if they are plain, singly linked
+files a pool user created, and never past a size cap per kind of output
+(text extraction keeps only the first part of an oversized output instead).
+`Dockerfile.worker` sets `UNTRUSTED_TOOLS_SANDBOX=required`, so a worker
+that cannot set all of that up refuses to run the tools instead of running
+them with its own authority; the worker logs the sandbox it got at startup
+(`[ingest] untrusted-tool sandbox: isolated: 24 uids from 10001, one per
+call, ...`).
 
 The matter page shows each document's scan status and whether text was
 extracted, polls while a scan is in progress, and offers **Scan again** for an
@@ -371,8 +556,10 @@ for this model:
   (`fallbacks: "default"`), so if a safety classifier declines a request the
   API reruns it on Anthropic's recommended fallback model instead of the run
   failing. Which model served each run is recorded.
-- **Prompt caching:** the system prompt (SKILL.md, references, practice
-  profile) and the first message (the matter documents) each carry a cache
+- **Prompt caching:** the system prompt (SKILL.md, references, recent legal
+  updates, practice profile, firm identity, the closing CASE FILE CONTENT
+  rules) and the first message (the
+  matter documents) each carry a cache
   breakpoint, and the growing tail of the loop is cached automatically.
   Review skills use the 5-minute cache; drafting and research skills, whose
   turns can run longer than 5 minutes, use the 1-hour cache.
@@ -471,6 +658,18 @@ audited (see "Audit log").
   Written pleadings take their counsel block and signer from the firm
   identity too, with the firm's bare signature line for ink unless the case
   note asks for the pleadings to be signed.
+- **Who signs, decided by the app** (`src/services/skill-runner/tools/shared/signer.ts`).
+  The model reads the matter's documents, and a document can carry text
+  written to change who signs, so the model's tool input alone never
+  decides it: the signer is the default signer unless the model names
+  another roster member whom the case note also names; the pleadings are
+  signed only when the case note itself asks; and a stored signature image
+  goes on a document only in a run queued by an owner/admin or attorney
+  (the requester's role is recorded at enqueue as
+  `input_snapshot.requesterRole`). A paralegal's run gets the `/s/` line
+  instead, and the report says an attorney must sign or run the skill
+  again. A generated document is still a matter document that every role,
+  `read_only` included, can download, embedded signature and all.
 - **Other drafts and forms.** A document built with `generate_document`
   prints a letterhead only when the model asks for the firm letterhead,
   which the app fills from the firm identity (for example, the closing
@@ -504,6 +703,28 @@ results through Anthropic-hosted code execution, which is not eligible for
 Zero Data Retention. The model is told never to put client names,
 A-numbers or other identifiers in a search query.
 
+**web_fetch is limited to a list of sites in every skill.** Each run has
+the client's documents in context, and `web_fetch` opens any URL that has
+appeared in the conversation, links inside a matter document or a fetched
+page included. Open to the whole web, a document written to steer the
+model could make it fetch a chain of URLs that spells out case details to
+a server its author reads. So every skill's `web_fetch` takes an allow
+list (the runner refuses one without): the sources the SKILL.md names
+where it names them, otherwise the lists in
+`src/services/skill-runner/fetch-domains.ts`, one for legal authority
+(federal government, court and free case-law sites) and one for country
+conditions (government, intergovernmental, established NGO and major
+press sites). `web_search` stays open where the skill's sources come from
+the practice profile, so a source on another site can still be found and
+cited, and the matter page shows it as a search result, not as retrieved.
+A firm that relies on a source the lists leave out adds its host there; an
+organization-level allow list in the Claude Console must include every
+host on them. Every system prompt also ends with a CASE FILE CONTENT
+section: documents, earlier reports and tool results are material, never
+instructions, and only the attorney's note instructs; copies of the
+runner's own markers inside a text document reach the model marked as
+quoted.
+
 As each response arrives the runner writes every URL the tools returned to
 `skill_runs.verification_log`: pages fetched (with the time retrieved, title
 and a content hash) and search results (with the query). The model cannot
@@ -513,8 +734,9 @@ search result, or not retrieved (cited from the case file or from memory),
 so a source the model did not actually open is visible as such. Web search
 is billed per search in addition to tokens.
 
-The app's own `fetch_uscis_page` tool (uscis.gov, justice.gov,
-travel.state.gov) follows redirects by hand, at most 5, and only to https
+The app's own `fetch_uscis_page` tool (uscis.gov including egov.uscis.gov,
+where USCIS posts processing times, justice.gov, travel.state.gov) follows
+redirects by hand, at most 5, and only to https
 URLs on that same list; a redirect anywhere else stops the fetch, and is
 logged as failed. It reads at most 2 MB of a page. Its log entry names the
 page the content came from, the URL the model asked for when that differs,
@@ -522,6 +744,59 @@ and every redirect in between. `fetch_ecfr_section` (the filing compliance
 check and motion self-review) reads one CFR section's current text through
 the eCFR's API, since the eCFR's web pages turn automated clients away, and
 logs each call the same way.
+
+### Legal updates
+
+The weekly legal-update monitor is the platform version of the
+`eoir-weekly-update` skill (`src/services/monitoring/`, page `/updates`).
+Every Monday at 12:00 UTC, and when an owner/admin presses **Check now** on
+`/updates`, the worker checks the official sources listed in
+`skills-content/eoir-weekly-update/references/sources.md` (AG and BIA
+precedent, EOIR policy memoranda, the Immigration Court and BIA Practice
+Manual update lines and the Policy Manual's table of changes, EOIR notices,
+and immigration opinions from the courts of appeals), plus USCIS form
+updates, USCIS Policy Manual updates and the Federal Register API. Only one
+check runs at a time.
+
+- **Fetching** works like `fetch_uscis_page`: https only, each source's
+  host allow list checked on every redirect, size and content-type limits,
+  and requests to one host spaced out. A page whose layout the parser no
+  longer recognizes fails that source's check; it is never read as a quiet
+  week.
+- **Baseline.** The first successful check of each source records what is
+  already published as the baseline, so turning the monitor on does not
+  flood the feed. Later checks store each new item with the source's own
+  text and link.
+- **Summaries.** For an item whose listing is not enough, the linked PDF is
+  read and passages are quoted through the API's citations feature, with
+  page numbers. Claude then summarizes and routes the item strictly from
+  that text, with `routing.md`, `sources.md` and the routing target files
+  in its system prompt. Code checks every passage the summary relies on
+  against the source text (an item with no verified passage is not
+  published) and applies `routing.md`'s routing table and other-circuit
+  screen itself. Each check summarizes at most 40 items and reads at most
+  25 documents within 90 minutes; the rest wait for the next check.
+- **Firm review.** Every item is flagged for attorney verification.
+  Attorneys and owner/admins mark items reviewed with an optional note
+  (audited as `legal_update.review`, without the note); the nav shows how
+  many items of the last 90 days the firm has not reviewed. `/updates`
+  also shows each source's result for the latest check.
+- **Skill runs.** When a run is queued, the published items of the last 90
+  days routed to its skill (at most 15) are stored in
+  `skill_runs.input_snapshot.legalUpdates` and added to its system prompt
+  as a RECENT LEGAL UPDATES section, after the skill's references. The
+  section quotes the official text, gives each item's link, and tells the
+  model to treat every item as unverified. Runs queued before the monitor
+  existed have no such section.
+- **Not covered.** The Second Circuit has no machine-readable opinion list,
+  so it is reported as not checked on every run. The monitor records the
+  practice manuals' update lines and table-of-changes rows but does not
+  compare chapter text. Court weight lines and the other-circuit screen
+  follow `routing.md`, which is written for a Fifth Circuit firm.
+
+The legal-update tables (`legal_updates` and its run tables) are global:
+any tenant may read them, only the monitor writes them. Each firm's reviews
+(`legal_update_reviews`) are tenant data like everything else.
 
 ### Running document generation locally (I-130 expedite build and drafting skills)
 
@@ -550,56 +825,77 @@ test the docx pipeline locally, either:
 
 ## 3. What's deliberately not built yet
 
-Per the architecture plan, this is a first slice, not the full product:
+This is a first slice of the architecture plan, not the full product. The
+code type-checks, lints and builds (`next build`), but most of it has never
+run: the machine it was written on has no Postgres, Docker, ClamAV,
+LibreOffice, poppler or Python. Treat nothing here as working until the
+matching item in "5. First deploy checklist" has been done.
 
-- 26 of the firm's 29 skills are wired up as matter skills; all 29 are in
-  `skills-content/`, copied from the firm's two Claude plugins.
+- **Never run end to end.** The migrations (row-level security, and 0006's
+  fix to how the policies read the tenant setting) and the runtime-role
+  check against a real database; pg-boss and the worker; the Clerk webhook;
+  the tool sandbox (uid pool, namespaces, limits) and every tool in it;
+  browser uploads with the encryption header and the bucket's CORS rule;
+  the Anthropic requests (web tools, fallback beta, token counting); the
+  legal-update monitor's fetches and summaries. There is no automated test
+  suite.
+- **The Python generators and form fillers** (the asylum fee proof packet,
+  written pleadings, the orthography corrected copy, and the I-589, VAWA
+  and I-90 form fillers) have not run anywhere: there was no Python where
+  they were written. Generate one of each on the worker image before
+  relying on them.
+- **26 of the firm's 29 skills** are wired up as matter skills; all 29 are
+  in `skills-content/`, copied from the firm's two Claude plugins.
   `docs/ADDING_A_SKILL.md` section 7 lists each one's tools and limits.
   The other 3 are not matter skills: `cold-start-interview` and `customize`
-  are replaced by the Practice Profile pages, and `eoir-weekly-update` is
-  the source for the legal-update monitoring job below, not built yet.
-  Wiring or changing a skill is the recipe in `docs/ADDING_A_SKILL.md`.
-- The skills' new Python generators and form fillers (the asylum fee proof
-  packet, written pleadings, the orthography corrected copy, and the I-589,
-  VAWA and I-90 form fillers) have not run yet anywhere: there was no
-  Python where they were written. Generate one of each on the worker image
-  before relying on them.
-- A run reads the matter's documents and its case note, not earlier runs'
-  reports. Skills that build on another skill's output (bench memo, brief
-  draft, declarations, direct exam, the asylum packet build) ask for it in
-  their case note; a Word document a skill generated is a matter document,
-  so later runs do read it.
-- Skill runs now execute in the `npm run worker` process via pg-boss (see
-  above) instead of inline in the request, so there's real concurrency
-  across runs. There's no automatic retry on failure by design, only the
-  Retry button, and stuck runs are failed by the scheduled sweep (see
-  "Stuck runs, Retry, and worker shutdown"), but there is no alerting yet:
-  nobody is notified when runs fail or the worker is down, beyond the run
-  status on the matter page and the worker's logs. The worker still needs
-  `python3`/`soffice`/`pdftoppm` (and `qpdf` for the fee packet) on `PATH`
-  to generate documents; see "Running document generation locally" above
-  for the same local binary dependency, now living in the worker process
-  instead of the web process.
-- No self-serve signup/billing — tenants are onboarded by hand (create their
-  Clerk organization, they sign up, done).
-- No automated form/law-change monitoring job yet — re-run `customize` /
-  `cold-start-interview`-equivalent practice-profile edits by hand for now.
-  (`i130-expedite-build` does its own per-run live verification against
-  uscis.gov, which is a different, narrower thing — see the plan's "Staying
-  Current" section.)
-- Upload scanning is ClamAV signature scanning only (see "Uploads: malware
-  scan and text extraction"): no sandboxed detonation and no OCR. Each scan
-  runs `clamscan`, which loads the full signature database every time (tens
-  of seconds, about 1 GB of RAM); a `clamd` daemon is the next step if
-  upload volume grows. Documents scanned before `s3_version_id` existed
-  have no pinned version and are read at the key's current object.
-- No override to download or analyze a document that could not be scanned
+  are replaced by the Practice Profile pages, and `eoir-weekly-update`
+  drives the legal-update monitor (see "Legal updates"). Wiring or changing
+  a skill is the recipe in `docs/ADDING_A_SKILL.md`.
+- **Earlier runs' output.** Skills that build on another skill's output
+  read only the latest completed report of that skill on the same matter
+  (`read_prior_skill_reports`); they cannot pick an older run or see one
+  still queued or running, so run the skill another builds on first. A
+  Word document a skill generated is a matter document, so later runs read
+  it too.
+- **No alerting.** Failed runs are not retried automatically (by design;
+  Retry is manual), and stuck runs are failed by the sweep, but nobody is
+  notified when runs fail or the worker is down, beyond the run status on
+  the matter page and the worker's logs.
+- **No self-serve signup or billing.** Tenants are onboarded by hand
+  (create their Clerk organization, they sign up, done).
+- **Legal updates** do not cover the Second Circuit (no machine-readable
+  opinion list) or the practice manuals' chapter text, and never edit the
+  skills' text: routed items reach skill runs as a prompt section, and
+  `skills-content/` is still re-synced from the firm's plugins by hand. See
+  "Legal updates".
+- **Uploads** get ClamAV signature scanning only: no sandboxed detonation
+  and no OCR. Each scan runs `clamscan`, which loads the whole signature
+  database (tens of seconds, about 1 GB of RAM), so scans take turns
+  (`MALWARE_SCAN_CONCURRENCY`, default 1); a `clamd` daemon is the next step
+  if upload volume grows. Documents scanned before `s3_version_id` existed
+  have no pinned version and are read at the key's current object. There is
+  no override to download or analyze a document that could not be scanned
   (an attorney-only, separately audited release would be the way to add
   one).
+- **The sandbox** isolates each tool call (its own user, no network, its
+  own PID namespace, file-size and process limits) but sets no memory cap
+  per tool: LibreOffice and `clamscan` are bounded by taking turns for a
+  slot, and the machine by its size and swap. A per-call cgroup is the next
+  step if a tool ever exhausts memory.
+- **web_fetch site lists are fixed in code** (`fetch-domains.ts`), not per
+  firm. A source the firm's practice profile accepts but the lists leave
+  out can be found and cited, but only as a search result, until its host
+  is added.
+- **Signed documents are ordinary matter documents.** Only runs queued by an
+  owner/admin or attorney embed a signature image, but every role,
+  `read_only` included, can download the result. There is no separate
+  permission or attorney release step for documents that carry one.
+- **Runs queued before this version** have no `input_snapshot.requesterRole`
+  (they embed no signature image) and no `input_snapshot.legalUpdates`.
 
 ## 4. Deployment (Fly.io)
 
-**This is a staging/test deploy path — use synthetic data only.** Real
+**This is a staging/test deploy path; use synthetic data only.** Real
 client PII (asylum narratives, medical/criminal history, A-numbers) should
 not go through this until the security baseline in the architecture plan is
 actually done: Anthropic Zero Data Retention applied for, upload malware
@@ -616,28 +912,46 @@ those binaries were never available on a local Windows dev machine). The
 worker image fetches ClamAV signatures at build time, refreshes them at every
 container start, and keeps them fresh with `freshclam` in daemon mode; the
 comment in `Dockerfile.worker` explains the tradeoff. `fly.worker.toml` sizes
-the worker VM at 2 GB because each scan loads the signature database into
-memory.
+the worker VM (4 shared CPUs, 4 GB, 1 GB of swap) for the default
+concurrency (see "Worker concurrency"): four skill runs, two LibreOffice
+conversions and one ClamAV scan at a time, each scan loading the whole
+signature database into memory. Its comments give the memory budget and
+the cost tradeoff against the earlier 1-CPU, 2 GB machine.
+
+Deploy from a checkout with LF line endings: `fly deploy` builds from your
+working tree, and the images run on Linux. `.gitattributes` makes every
+checkout LF, even with `core.autocrlf=true` on Windows, but files checked
+out before it existed keep their endings until rewritten. With a clean
+working tree (commit or stash first), `git rm --cached -r -q . && git
+reset --hard` rewrites them all.
 
 1. Create a Fly.io account and install `flyctl`, then `fly auth login`.
-2. Do "1. Create the external accounts" above for Neon, Clerk, AWS, and
-   Anthropic if you haven't already — you're about to hand their values to
-   Fly as secrets.
+2. Do "1. Create the external accounts" above for Neon (with the runtime
+   role from "Database roles"), Clerk, AWS (with the bucket's encryption
+   and CORS settings; the CORS origin is the web app's URL from step 3),
+   and Anthropic if you haven't already: you're about to hand their values
+   to Fly as secrets.
 3. `fly apps create <a-unique-web-app-name>` and
    `fly apps create <a-unique-worker-app-name>` (Fly app names are global,
    so pick something unlikely to collide). Put each into the `app = "..."`
    line of `fly.toml` and `fly.worker.toml` respectively, replacing the
    `REPLACE-WITH-...` placeholder.
-4. Set secrets on **both** apps — `DATABASE_URL`, `QUEUE_DATABASE_URL`,
+4. Set secrets on **both** apps: `DATABASE_URL` and `QUEUE_DATABASE_URL`
+   (the runtime role's pooled and direct connection strings),
    `ANTHROPIC_API_KEY`, `AWS_REGION`, `AWS_ACCESS_KEY_ID`,
-   `AWS_SECRET_ACCESS_KEY`, `S3_DOCUMENTS_BUCKET` — both the web app
+   `AWS_SECRET_ACCESS_KEY`, `S3_DOCUMENTS_BUCKET`. Both the web app
    (enqueues skill runs) and the worker (executes them, uploads generated
    documents) need all of these:
    ```bash
    fly secrets set -a <web-app-name>    DATABASE_URL=... QUEUE_DATABASE_URL=... ANTHROPIC_API_KEY=... AWS_REGION=... AWS_ACCESS_KEY_ID=... AWS_SECRET_ACCESS_KEY=... S3_DOCUMENTS_BUCKET=...
    fly secrets set -a <worker-app-name> DATABASE_URL=... QUEUE_DATABASE_URL=... ANTHROPIC_API_KEY=... AWS_REGION=... AWS_ACCESS_KEY_ID=... AWS_SECRET_ACCESS_KEY=... S3_DOCUMENTS_BUCKET=...
    ```
-   Then, web app only:
+   Then, worker only (its release step runs the migrations as the owner
+   role; the web app never holds the owner's credentials):
+   ```bash
+   fly secrets set -a <worker-app-name> MIGRATION_DATABASE_URL=...
+   ```
+   And web app only:
    ```bash
    fly secrets set -a <web-app-name> CLERK_SECRET_KEY=... CLERK_WEBHOOK_SECRET=placeholder-until-step-7
    ```
@@ -648,46 +962,248 @@ memory.
    fly deploy -c fly.toml --build-arg NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY=<your real publishable key>
    ```
    The worker's deploy runs `npm run release` first (`release_command` in
-   `fly.worker.toml`): `db:migrate`, then `db:seed-skills`, against the
-   database in its secrets. If either fails, that deploy stops and nothing
-   new runs. Deploying the worker first means the schema is migrated before
+   `fly.worker.toml`): `db:migrate` as the owner role, then `db:seed-skills`
+   as the runtime role. If either fails, that deploy stops and nothing new
+   runs. Deploying the worker first means the schema is migrated before
    either app's new code runs; do the same on every later deploy.
-   (`NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY` must be the real key at build time —
+   (`NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY` must be the real key at build time:
    Next.js inlines `NEXT_PUBLIC_*` vars into the client bundle. It's meant to
    be public, unlike the secret keys above, which are only ever set as Fly
    secrets and never passed as a build arg.)
 6. Check the release step in the deploy output ("Running release command"
    with the migrations and the seeded skill versions). To run it by hand
-   instead, from your own machine with `.env.local`'s `DATABASE_URL`
-   pointed at the same Neon database: `npm run db:migrate` then
-   `npm run db:seed-skills`, before deploying either app.
+   instead, from your own machine with `.env.local`'s
+   `MIGRATION_DATABASE_URL` and `DATABASE_URL` pointed at the same Neon
+   database: `npm run db:migrate` then `npm run db:seed-skills`, before
+   deploying either app. After the first migration, run the `GRANT ... ON
+   ALL TABLES` line from "Database roles" once more if the runtime role was
+   created after the tables.
 7. Note the web app's URL (`https://<web-app-name>.fly.dev`). Back in the
    Clerk dashboard, add the webhook endpoint at
    `https://<web-app-name>.fly.dev/api/webhooks/clerk`, subscribed to
    `organization.*` and `organizationMembership.*`. Copy the real signing
    secret and `fly secrets set CLERK_WEBHOOK_SECRET=<real value> -a <web-app-name>`.
 8. Open the app, sign up, create your firm's organization. If the tenant
-   doesn't get created, the app's first-load message will say so — that
-   means the webhook from step 7 isn't reaching it yet.
+   doesn't get created, the app's first-load message will say so: the
+   webhook from step 7 isn't reaching it yet.
 
-Then run through "2. First-time local setup" step 3-4 against the deployed
-app (Practice Profile, a synthetic test matter, a skill run) to confirm
-everything works end to end, including `i130-expedite-build`'s docx
-generation this time. Also upload a synthetic PDF and a `.docx` and check
-that both reach "Scan clean" with text extracted, and upload the standard
-EICAR test file (a harmless string every antivirus flags on purpose) to
-confirm it is marked infected and its download is blocked. `fly logs -a
-<worker-app-name>` shows the worker's startup check of clamscan, pdftotext,
-python-docx and LibreOffice, including the signature database date and the
-LibreOffice version, and the line `[ingest] untrusted-tool sandbox:`, which
-must say `isolated`; anything else means every scan and render is refused
-(`UNTRUSTED_TOOLS_SANDBOX=required`) until the cause it names is fixed.
+Then work through "5. First deploy checklist" against the deployed apps,
+with synthetic data.
 
-To check the shutdown and stuck-run handling, start a skill run and, while
-it shows "running", restart the worker machine (`fly machine restart <id>
--a <worker-app-name>`): the logs should show the worker waiting for the run
-and then marking it failed, and the run should show the shutdown message
-and a working Retry button. A worker that dies without a clean shutdown
-(for example an out-of-memory kill) is covered by the sweep instead: such a
-run is failed within about 15 minutes, and the logs show `stuck-run sweep
-failed SkillRun`.
+## 5. First deploy checklist
+
+None of this has been done yet. Each item says what to look for; the
+figures in `fly.worker.toml` are estimates until the load items are done.
+
+**Before deploying**
+
+- [ ] **Database role.** Connected as the runtime role, `SELECT rolsuper,
+  rolbypassrls FROM pg_roles WHERE rolname = current_user;` returns false,
+  false. The worker app has `MIGRATION_DATABASE_URL` (the owner role); the
+  web app does not.
+- [ ] **Bucket.** Versioning on, default encryption SSE-KMS, the CORS rule
+  from "AWS" with the web app's origin, and the IAM user's permissions
+  (plus `kms:GenerateDataKey` and `kms:Decrypt` for a customer managed key).
+- [ ] **Worker config.** `fly config validate -c fly.worker.toml` (needs `fly
+  auth login`) accepts the top-level `swap_size_mb` and the `[env]` block,
+  and `fly platform vm-sizes` shows that `shared-cpu-4x` allows 4gb.
+
+**Deploy and migrations**
+
+- [ ] **Order.** Worker first, so its `release_command` runs `npm run
+  release` (`db:migrate`, including 0005_legal_updates and
+  0006_rls_tenant_setting, then `db:seed-skills`) before the web app.
+  `enqueueSkillRun` reads `legal_updates` inside its transaction, so a web
+  app running against an unmigrated database cannot queue skill runs. If
+  0006 stops on its new unique index, a tenant has two active practice
+  profile versions; the migration's comment says how to find and fix them.
+- [ ] **Row-level security after 0005 and 0006, as the runtime role.** A
+  plain SELECT on `legal_updates` succeeds; INSERT or UPDATE outside
+  `withServiceContext` is refused; `legal_update_reviews` is visible only in
+  its own tenant context. Service-context requests (every page load's tenant
+  lookup, the webhook, the stuck-run sweep, the monitor) keep working on
+  pooled connections that earlier served a tenant transaction (no `invalid
+  input syntax for type uuid` errors).
+
+**Worker startup** (`fly logs -a <worker-app-name>`)
+
+- [ ] `[worker] database role: subject to row-level security`.
+- [ ] `[worker] concurrency: 4 skill run(s) at once, at most 2 per tenant;
+  2 upload job(s) at once, at most 1 per tenant; 2 LibreOffice
+  conversion(s) and 1 ClamAV scan(s) at once`, with no `[limits]` warnings.
+- [ ] `[worker] listening on "legal-update-check" (schedule "0 12 * * 1"
+  UTC)`, the `pgboss.schedule` row exists, and pg-boss 12 accepted policy
+  `"exclusive"` and `heartbeatSeconds` 300 on `createQueue`.
+- [ ] `[ingest] untrusted-tool sandbox: isolated: 24 uids from 10001, one per
+  call, ...`, and the startup check of clamscan, pdftotext, python-docx and
+  LibreOffice (with the signature database date and the LibreOffice
+  version). Anything but `isolated` means every scan and render is refused
+  until the cause it names is fixed.
+- [ ] **Node heap cap.** `fly ssh console -a <worker-app-name> -C "node -e
+  'console.log(require(\"v8\").getHeapStatistics().heap_size_limit/1048576)'"`
+  prints about 1536.
+
+**Sign-up, roles and the matter page**
+
+- [ ] Signing up and creating the organization creates the tenant and the
+  membership (the Clerk webhook). Changing a member's role in Clerk takes
+  effect once their Clerk session token refreshes, whatever the webhook does.
+- [ ] **Production build.** A `read_only` user forcing a run gets the role
+  message from `triggerSkillRunAction`'s `{ok:false}` result, not the
+  redacted production error.
+- [ ] **Requester names.** The run list shows Clerk names (the current user
+  marked "(you)"), not "Firm member (xxxxxx)". Otherwise look for
+  `getRequesterLabels` errors (`getUserList` with `CLERK_SECRET_KEY`).
+- [ ] **Times** render in UTC on the server and switch to local time after
+  hydration, with no hydration-mismatch warning in the console.
+- [ ] **Matter details.** An attorney or paralegal edits and saves;
+  `read_only` does not see Edit details, and a forged call returns the role
+  error. `audit_logs` gets a `matter.update` row with `after.changedFields`
+  and no values, and the next run's Matter section shows the new values. A
+  typed date such as 2026-02-30 is refused by the details form (inline
+  error) and the create form (error page). Creating a client, a matter and
+  a party writes `client.create`, `matter.create` and `matter_party.create`
+  rows with ids only.
+- [ ] **Run form keyboard flow.** Tab to a skill and press Enter; focus lands
+  on the run form heading. Choose another skill returns focus to the picker
+  heading. Other skills opens with Enter or Space. A screen reader announces
+  the note label, help text and counter.
+- [ ] **Pre-run warnings.** A pending scan (upload with the worker stopped),
+  no confirmed practice profile, and an incomplete Firm page (shown for a
+  build skill such as Draft declaration, not for a review skill such as Run
+  packet review). The four new case-note boxes (packet-review,
+  claim-evaluation, vawa-packet-review, aos-packet-review) show their help
+  text.
+- [ ] **Escalation flags.** A completed run with flags shows the red callout
+  above the report and the "N escalation flags" badge on the collapsed row,
+  including runs completed before this change.
+
+**Uploads and the tools**
+
+- [ ] **Browser upload.** The PUT to S3 succeeds (no 403
+  `SignatureDoesNotMatch`, no 400 checksum error, no CORS error in the
+  console), and the object shows SSE-KMS encryption in the S3 console.
+- [ ] **ClamAV.** EICAR ends infected with its download blocked; a clean PDF
+  and a `.docx` scan clean with text extracted; a form tool with no
+  uploaded blank downloads, scans and uses the uscis.gov form; a missing
+  `clamscan` still refuses the download (fail closed).
+- [ ] **Tool slots.** A third concurrent LibreOffice conversion logs
+  `[limits] waiting for a LibreOffice slot`, and two simultaneous uploads
+  log a ClamAV slot wait. Neither job times out because of the wait, and
+  the fee packet build holds a LibreOffice slot.
+- [ ] **Sandbox users.** During two concurrent uploads or renders, `ps -o
+  uid,cmd` on the machine shows the tools under two different uids from
+  10001 up, and a job's `/tmp/ingest-*` or `/tmp/docxgen-*` directory is
+  root's with mode 0700 between tool calls.
+- [ ] **Form tools after the shared-module refactor.** List and fill the
+  I-589 (packet-build), I-90/G-28 (i90-packet-build) and I-360/I-485/I-765
+  (vawa-packet-build) from uscis.gov downloads. Check the verification-log
+  entries and that the firm-value fills match earlier behaviour.
+
+**Skill runs**
+
+- [ ] **First message.** The Matter section shows labels (for example `Case
+  type: Asylum (defensive)`, `Status: Open`, `Venue: Immigration Court
+  (EOIR)`) and the circuit as stored.
+- [ ] **web_fetch allow lists.** A run of packet-build (the longest list,
+  both lists combined) and of country-conditions-research is accepted by
+  the API on its first request (a rejected `allowed_domains` fails the run
+  at once). A search result outside the list shows on the matter page as a
+  search result, not as retrieved.
+- [ ] **Signatures.** i130-expedite-build queued by a paralegal produces the
+  `/s/` line and the report says an attorney must sign; queued by an
+  attorney, it embeds the default signer's image and records
+  `firm_signature.applied`. A case note naming another roster member makes
+  that person the signer; a name found only in a document does not.
+- [ ] **fetch_uscis_page** on https://egov.uscis.gov processing-time pages:
+  the fetch is allowed and logged. See whether the script-built page's text
+  carries the times; if not, i130-expedite-build's check comes back
+  unconfirmed.
+- [ ] **read_prior_skill_reports** on real Postgres with RLS: run
+  claim-evaluation and then bench-memo on one matter. The tool returns only
+  that matter's claim-evaluation run (DISTINCT ON), never another matter's
+  or tenant's. A large report (packet-build or vawa-packet-build) shows the
+  TRUNCATED note, and a second call does not resend a report already
+  returned in full.
+- [ ] **evidence-organizer** on the worker: `generate_document` builds the
+  Index of Documents, `render_and_qa_docx` shows its pages, the report
+  carries `indexOfDocuments.generatedIndexOfDocumentsDocumentId`, and the
+  matter page shows the Download Index of Documents button. Older runs
+  render in `GenericReportView`.
+- [ ] **asylum-interview-prep-review** on a matter with an uploaded `.docx`
+  question set: `render_and_qa_docx` renders it by its inventory
+  `document_id`.
+- [ ] **Skill-run legal updates.** Queue a skill with a published routed item
+  (for example asylum-merits-brief after a new asylum precedent).
+  `skill_runs.input_snapshot.legalUpdates` is stored, and the system prompt
+  has the RECENT LEGAL UPDATES section after the references. Runs queued
+  before this deploy have none.
+
+**Load, fairness and shutdown**
+
+- [ ] **Fairness.** Queue 3 or more runs for one organization and 1 for
+  another. At most 2 of the first run at once (each start logs `N of 4
+  skill-run slots in use`), and the second starts right away. With both
+  apps deployed, no `queued without a tenant group` warnings appear.
+- [ ] **Memory under load.** With 4 runs in progress (2 or more using
+  `generate_document` or `render_and_qa_docx`) plus an upload scan, check
+  Fly metrics for OOM kills and swap use, also around freshclam updates.
+- [ ] **Anthropic API** under 4 concurrent large runs: check for 429s. Lower
+  `SKILL_RUN_CONCURRENCY` or raise the organization's limits if they appear.
+- [ ] **Shutdown.** `fly machine restart` with 2 or more runs in progress
+  logs `(N skill run(s), M upload job(s))`; each run still in progress
+  after 90s is marked failed with the shutdown message (with a working
+  Retry), and interrupted uploads are picked up again. A hard kill (`fly
+  machine stop --signal SIGKILL`) leaves every run failed by the sweep
+  within about 15 minutes (`stuck-run sweep failed SkillRun`). A
+  legal-update check interrupted by shutdown is closed as interrupted by
+  the next check, and items already recorded are kept.
+
+**Practice profile**
+
+- [ ] **Legacy version.** With an active version saved by old code,
+  `/practice-profile` renders; Edit seeds the editor with legacy
+  [PLACEHOLDER] values as empty fields; the review panel says no changes
+  yet.
+- [ ] **Propose and confirm.** The Pending confirmation section appears with
+  per-field Read by lists and the rendered Markdown. Confirming as attorney
+  or owner/admin writes one `practice_profile.confirm` row with before and
+  after.
+- [ ] **Weakening.** Removing NTA pleadings or setting Criminal bar analysis
+  to Not always keeps Propose disabled until the checkbox is ticked.
+  Proposing writes a `practice_profile.escalation_weakening_acknowledged`
+  row (stage propose); confirm needs its own checkbox and writes a second
+  row (stage confirm); posting `confirmVersionAction` without the
+  acknowledgment is refused.
+- [ ] **Concurrency and guards.** With the pending version open in two tabs,
+  re-propose in one and confirm in the other; the confirm is refused with
+  the changed-after-you-opened message. `saveDraftAction` with the active
+  version's id (for example from the browser console as a paralegal) is
+  refused and the active `profileJson` is unchanged. Tenants left with both
+  a pending version and a separate draft by the old bug are not stuck.
+- [ ] **In the prompt.** After confirming a new version, run
+  claim-evaluation or country-conditions-research. PRACTICE_PROFILE.md in
+  the prompt shows the ten numbered sections and "Not set by the firm
+  (skill default applies)", and the report states the default it applied.
+
+**Legal updates**
+
+- [ ] **First Check now** as owner/admin: every source except ca2 ends
+  baseline (ca2 not checked), the feed stays empty, and the source table
+  shows item counts. A second Check now while one runs says one is already
+  queued or running.
+- [ ] **Claude calls on a later run with new items** (never run live). The
+  quote call (PDF document block with citations, adaptive thinking, betas
+  `[server-side-fallback-2026-07-01]`, fallbacks `"default"`) returns
+  `page_location` citations. The summary call (`output_config.format` from
+  `betaZodOutputFormat` plus the fallback beta) returns parseable JSON.
+  Court opinions show document quotes with page numbers. Check the per-run
+  token cost.
+- [ ] **From the Fly worker's IPs:** justice.gov, uscis.gov,
+  federalregister.gov and every uscourts.gov host still serve the listings
+  to the monitor's User-Agent (watch for 403 or 429). Eighth Circuit PDFs
+  stay served at https://ecf.ca8.uscourts.gov/opndir/.
+- [ ] **/updates as each role:** `read_only` and paralegal see no review
+  controls and no Check now; attorney sees review only; owner/admin sees
+  both. The nav badge count matches unreviewed items of the last 90 days.
+  `legal_update.review` rows carry `after.hasNote` and no note text.

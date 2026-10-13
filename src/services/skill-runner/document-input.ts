@@ -2,6 +2,7 @@ import "server-only";
 import type Anthropic from "@anthropic-ai/sdk";
 import type { documents } from "@/db/schema";
 import { getObjectBytes, S3ObjectTooLargeError } from "@/lib/s3";
+import { describeErrorForLog, safeErrorMessage } from "@/lib/errors/safe-error";
 import { detectFileKind, readImageDimensions, type ImageMediaType } from "@/lib/documents/file-kind";
 
 /**
@@ -276,10 +277,11 @@ async function loadNative(
     if (err instanceof Error && (err.name === "NoSuchKey" || err.name === "NotFound")) {
       return { native: null, reason: "the file was not found in storage (the upload may not have finished)" };
     }
-    console.warn(`[document-input] could not load document ${doc.id} from S3:`, err);
+    // S3 error messages can name the object's key, which carries the file name.
+    console.warn(`[document-input] could not load document ${doc.id} from S3: ${describeErrorForLog(err)}`);
     return {
       native: null,
-      reason: `the file could not be loaded from storage (${err instanceof Error ? err.message : String(err)})`,
+      reason: `the file could not be loaded from storage (${safeErrorMessage(err)})`,
     };
   }
 
@@ -495,7 +497,7 @@ function blocksFor(c: Candidate, disposition: DocumentDisposition, total: number
       {
         type: "document",
         source: { type: "base64", media_type: "application/pdf", data: c.native.base64 },
-        title: c.doc.fileName,
+        title: displayFileName(c.doc.fileName),
       },
     ];
   }
@@ -506,9 +508,45 @@ function blocksFor(c: Candidate, disposition: DocumentDisposition, total: number
     ];
   }
   if (disposition === "text" && c.text !== null) {
-    return [{ type: "text", text: `${label}\n\n${c.text}\n\n[End of Document ${c.index}]` }];
+    return [{ type: "text", text: `${label}\n\n${neutralizeRunnerMarkers(c.text)}\n\n[End of Document ${c.index}]` }];
   }
   return [];
+}
+
+/**
+ * A document's file name as the model sees it, in its label and in the
+ * inventory: the name arrives from the uploader's browser, so line breaks
+ * and other control characters (which could start what looks like a new
+ * section of the message) become spaces.
+ */
+function displayFileName(fileName: string): string {
+  // Control characters, DEL, and the Unicode line and paragraph separators.
+  const cleaned = Array.from(fileName, (ch) => {
+    const code = ch.charCodeAt(0);
+    return code < 0x20 || code === 0x7f || code === 0x2028 || code === 0x2029 ? " " : ch;
+  }).join("");
+  return cleaned.replace(/ {2,}/g, " ").trim() || "(unnamed)";
+}
+
+// Lines of the runner's own framing that a document's text could imitate to
+// pass itself off as the end of the document, the next document, or a
+// section of the message (the attorney's note above all). The rule the model
+// is given is CASE_FILE_CONTENT_SECTION in prompt.ts.
+const RUNNER_HEADING =
+  /^([ \t]*)(#{1,6})(?=[ \t]*(?:attorney['\u2019]?s note|matter|documents|case file content|firm identity|practice_profile|recent legal updates|how this app runs the skill)\b)/gim;
+const DOCUMENT_LABEL_LINE = /^([ \t]*)(?=document \d+ of \d+:)/gim;
+const END_OF_DOCUMENT = /\[(?=[ \t]*end of document\b)/gi;
+
+/**
+ * A text-only document's text with its copies of the runner's markers
+ * marked as quoted, so "[End of Document 3]" or "## Attorney's note" inside
+ * a document cannot read as the runner's own. Everything else is unchanged.
+ */
+export function neutralizeRunnerMarkers(text: string): string {
+  return text
+    .replace(END_OF_DOCUMENT, "[quoted from the document: ")
+    .replace(RUNNER_HEADING, "$1[quoted from the document] $2")
+    .replace(DOCUMENT_LABEL_LINE, "$1[quoted from the document] ");
 }
 
 function buildBlocks(candidates: Candidate[], selection: Map<Candidate, Selection>, total: number) {
@@ -525,7 +563,7 @@ function labelFor(c: Candidate, disposition: DocumentDisposition, total: number)
   } else {
     format = "extracted text only";
   }
-  return `Document ${c.index} of ${total}: "${doc.fileName}" (${doc.type.replace(/_/g, " ")}, version ${doc.version}, ${format})`;
+  return `Document ${c.index} of ${total}: "${displayFileName(doc.fileName)}" (${doc.type.replace(/_/g, " ")}, version ${doc.version}, ${format})`;
 }
 
 /** Replaces each candidate's token estimates with exact counts where counting works. */
@@ -577,7 +615,7 @@ function inventoryEntry(
     documentId: doc.id,
     version: doc.version,
     index,
-    fileName: doc.fileName,
+    fileName: displayFileName(doc.fileName),
     type: doc.type,
     mimeType: doc.mimeType,
     disposition,

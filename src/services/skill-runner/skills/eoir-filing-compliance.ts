@@ -211,5 +211,9 @@ export const eoirFilingCompliance = defineSkill({
   needsNote: true,
   notePlaceholder:
     "Case note for Run filing compliance check (optional): the venue (which Immigration Court, or the BIA) and the filing type; detained or non-detained; next hearing type, date and time; for a BIA filing, the date of the IJ decision; any scheduling or standing order deadline; represented or pro se; ECAS or paper; the date you plan to file.",
-  applicableCaseTypes: ["asylum_defensive", "withholding_cat", "cancellation"],
+  // Any matter that can be in removal proceedings, as for the other EOIR
+  // skills (eoir-motion-self-review): a VAWA or I-130 matter can have
+  // filings before the court too. Affirmative asylum and I-90 matters are
+  // not before EOIR.
+  applicableCaseTypes: ["asylum_defensive", "withholding_cat", "cancellation", "vawa", "i130"],
 });

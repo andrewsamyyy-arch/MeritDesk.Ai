@@ -1,6 +1,7 @@
 import Link from "next/link";
 import { OrganizationSwitcher, UserButton, CreateOrganization } from "@clerk/nextjs";
 import { getCurrentTenant, NoActiveTenantError } from "@/lib/tenant";
+import { countUnreviewedLegalUpdates } from "@/services/monitoring/service";
 
 const NAV_LINKS = [
   ["/", "Dashboard"],
@@ -8,15 +9,21 @@ const NAV_LINKS = [
   ["/clients", "Clients"],
   ["/practice-profile", "Practice Profile"],
   ["/firm", "Firm"],
+  ["/updates", "Legal updates"],
 ] as const;
 
 export default async function AppLayout({ children }: { children: React.ReactNode }) {
   let tenantResolved = true;
   let resolutionError: string | null = null;
   let firmName: string | null = null;
+  let unreviewedLegalUpdates = 0;
 
   try {
-    firmName = (await getCurrentTenant()).tenant.name;
+    const { tenant } = await getCurrentTenant();
+    firmName = tenant.name;
+    // .catch: the nav badge is optional, and the layout keeps working on a
+    // database where migration 0005 (legal_updates) has not run yet.
+    unreviewedLegalUpdates = await countUnreviewedLegalUpdates(tenant.id).catch(() => 0);
   } catch (err) {
     tenantResolved = false;
     resolutionError = err instanceof Error ? err.message : "Unknown error resolving tenant";
@@ -38,6 +45,14 @@ export default async function AppLayout({ children }: { children: React.ReactNod
               {NAV_LINKS.map(([href, label]) => (
                 <Link key={href} href={href} className="hover:text-black dark:hover:text-white">
                   {label}
+                  {href === "/updates" && unreviewedLegalUpdates > 0 && (
+                    <span
+                      className="ml-1 rounded-full bg-amber-500 px-1.5 py-0.5 text-xs font-medium text-white"
+                      aria-label={`${unreviewedLegalUpdates} unreviewed legal updates`}
+                    >
+                      {unreviewedLegalUpdates}
+                    </span>
+                  )}
                 </Link>
               ))}
             </nav>

@@ -68,7 +68,22 @@ export const packetReview = defineSkill({
   kind: "review",
   description: "Reviews an assembled asylum packet (I-589, declaration, exhibits) before filing.",
   outputSchema: packetReviewOutputSchema,
-  extractEscalationFlags: (output) => output.escalationFlags,
-  tools: [],
+  // Item 8 is the SKILL.md's escalation list. Item 2's blocking issues ("must
+  // fix before filing") go to the attorney too, prefixed as i90-packet-review
+  // and aos-packet-review prefix theirs.
+  extractEscalationFlags: (output) => [
+    ...new Set([...output.escalationFlags, ...output.blockingIssues.map((issue) => `BLOCKING: ${issue}`)]),
+  ],
+  // "Before anything": "Where earlier skills have run, pull their output:
+  // claim-evaluation for the element scorecard, evidence-organizer for the
+  // exhibit index, declaration-draft for the declaration and its [CLARIFY]
+  // flags." read_prior_skill_reports returns those runs' reports on this
+  // matter; the declaration itself is a matter document.
+  tools: ["read_prior_skill_reports"],
+  // "Before anything" also confirms the venue and the controlling circuit,
+  // which the matter may not record.
+  needsNote: true,
+  notePlaceholder:
+    "Case note for Run packet review (optional): the venue (Asylum Office or Immigration Court, and which one) and the controlling circuit if not on the matter, whether to weigh the earlier claim-evaluation, evidence-organizer and declaration-draft reports on this matter, and facts not in the uploaded packet.",
   applicableCaseTypes: ["asylum_affirmative", "asylum_defensive", "withholding_cat"],
 });

@@ -45,12 +45,31 @@ function reasonablyAvailableBadge(value: boolean | null) {
   );
 }
 
-export function EvidenceOrganizerView({ output }: SkillViewProps<"evidence-organizer">) {
-  const { countryConditionsStatus: conditions, filingChecklist } = output;
+export function EvidenceOrganizerView({ output, actions }: SkillViewProps<"evidence-organizer">) {
+  const { countryConditionsStatus: conditions, filingChecklist, indexOfDocuments } = output;
   const notReviewedCount = output.exhibitIndex.filter(wasNotReviewed).length;
 
   return (
     <ReportBody>
+      <Section title="Index of Documents (Word)">
+        {indexOfDocuments.generatedIndexOfDocumentsDocumentId ? (
+          <>
+            <button
+              type="button"
+              onClick={() => actions.downloadDocument(indexOfDocuments.generatedIndexOfDocumentsDocumentId)}
+              className="w-fit rounded-md bg-black px-3 py-1.5 text-xs font-medium text-white dark:bg-white dark:text-black"
+            >
+              Download Index of Documents (.docx)
+            </button>
+            {indexOfDocuments.pageCount !== null ? <Muted>{indexOfDocuments.pageCount} page(s)</Muted> : null}
+          </>
+        ) : (
+          <Muted>
+            No Index of Documents was generated in this run
+            {indexOfDocuments.notGeneratedReason ? `: ${indexOfDocuments.notGeneratedReason}` : "."}
+          </Muted>
+        )}
+      </Section>
       <Section title="Exhibit index">
         <Table
           rows={output.exhibitIndex}

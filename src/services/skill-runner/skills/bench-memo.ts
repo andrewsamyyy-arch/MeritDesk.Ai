@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { defineSkill } from "./types";
+import { LEGAL_AUTHORITY_FETCH_DOMAINS } from "../fetch-domains";
 
 // Mirrors skills-content/bench-memo/SKILL.md "Deliverables", items 1-4.
 // Item 1 (the memo) is the Word document generate_document builds in the
@@ -112,23 +113,35 @@ export const benchMemo = defineSkill({
     }
     return flags;
   },
-  tools: ["generate_document", "render_and_qa_docx"],
+  // read_prior_skill_reports: "Before anything" says to pull claim-evaluation's
+  // element scoring, evidence-organizer's exhibit index and
+  // country-conditions-research's sourced reports where they exist ("do not
+  // re-derive what has already been done"); those exist only as the earlier
+  // runs' reports. brief-draft's argument is its Word draft, a matter document.
+  tools: ["read_prior_skill_reports", "generate_document", "render_and_qa_docx"],
   // The citation table needs each authority's verification date, and the
   // self check blocks on an unverified citation, so the run retrieves the
-  // authorities it cites. No domain list: the SKILL.md names no sources.
+  // authorities it cites. Search stays open (the SKILL.md names no
+  // sources); web_fetch opens the legal-authority hosts in fetch-domains.ts
+  // only, since the run reads the whole case file.
   // Confirming a caption, citation and date needs only the top of a page,
   // and the case file already fills most of the context window, so fetched
   // pages are cut well below the 30000-token default.
-  serverTools: ["web_search", { name: "web_fetch", maxContentTokens: 10_000 }],
+  serverTools: [
+    "web_search",
+    { name: "web_fetch", maxContentTokens: 10_000, allowedDomains: LEGAL_AUTHORITY_FETCH_DOMAINS },
+  ],
   maxIterations: 24,
-  // "Before anything" says to build on the other skills' output rather than
-  // re-derive it. A run reads only the matter's documents and this note:
-  // brief-draft's Word draft is a matter document, but claim-evaluation,
-  // evidence-organizer and country-conditions-research generate none, so
-  // their results exist only as those runs' reports. The note asks for
-  // them; without them the run works from the record alone.
+  // The Intake Tier One items the record rarely shows. The other skills'
+  // reports come from read_prior_skill_reports, so the note no longer asks
+  // for them.
   needsNote: true,
   notePlaceholder:
-    "Case note for Draft bench memo (optional): hearing date and time, judge, and in person or by WebEx; interpreter language and dialect; the relief ladder in order and the relief you expect to win on; the particular social group formulation word for word; the cross vulnerabilities you expect and your answers; counsel appearing, name and title; what you know of the judge's practice; the date to print on the memo's Prepared line; and the claim-evaluation element scoring, the evidence-organizer exhibit index and the country-conditions-research sources from their runs on this matter, if they are not in the uploaded documents (this run cannot read other runs' reports).",
-  applicableCaseTypes: ["asylum_defensive", "withholding_cat", "cancellation"],
+    "Case note for Draft bench memo (optional): hearing date and time, judge, and in person or by WebEx; interpreter language and dialect; the relief ladder in order and the relief you expect to win on; the particular social group formulation word for word; the cross vulnerabilities you expect and your answers; counsel appearing, name and title; what you know of the judge's practice; and the date to print on the memo's Prepared line.",
+  // Any matter that can be in removal proceedings, as for the other EOIR
+  // skills (eoir-motion-self-review): the SKILL.md covers cancellation,
+  // adjustment and other relief argued in the alternative, so a VAWA or
+  // I-130 matter before the court qualifies too. Affirmative asylum and I-90
+  // matters are not before EOIR.
+  applicableCaseTypes: ["asylum_defensive", "withholding_cat", "cancellation", "vawa", "i130"],
 });

@@ -111,8 +111,14 @@ export const asylumInterviewPrepReview = defineSkill({
   ],
   // Report-only and record-bound: the SKILL.md forbids research outside the
   // record (the fix rule, D18), so no fetch or web tools, and it delivers no
-  // document, so no generator.
-  tools: [],
+  // document, so no generator. render_and_qa_docx: this skill generates
+  // nothing; it renders a Word draft already on the matter, by the
+  // document_id the inventory prints, so the heading-style and numbering
+  // rules can be checked on the pages instead of landing under UNVERIFIED
+  // from the draft's extracted text. A PDF of the draft
+  // already reaches the model as pages. The key reserves matter image slots
+  // (run.ts).
+  tools: ["render_and_qa_docx"],
   needsNote: true,
   notePlaceholder:
     "Case note for Run asylum interview prep review (optional): which uploaded file is the draft question set; whether it is a generic reusable template or adapted to this client; whether this is an affirmative Asylum Office case; and whether the firm uses the two-version format (a counsel version plus a separate client practice guide).",

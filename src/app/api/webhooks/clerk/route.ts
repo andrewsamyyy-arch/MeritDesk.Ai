@@ -2,25 +2,15 @@ import { headers } from "next/headers";
 import { Webhook } from "svix";
 import { eq } from "drizzle-orm";
 import { withServiceContext } from "@/db/client";
-import { tenants, memberships, type membershipRoleEnum } from "@/db/schema";
+import { tenants, memberships } from "@/db/schema";
+import { mapClerkRole } from "@/lib/roles";
 
-// Maps Clerk organization role keys to our internal role enum. Configure
-// these exact custom roles in the Clerk dashboard (Organizations > Roles):
-// org:owner_admin, org:attorney, org:paralegal, org:read_only. Any
-// unrecognized role (including Clerk's default org:member) falls back to
-// the least-privileged role rather than guessing upward.
-function mapClerkRole(clerkRole: string): (typeof membershipRoleEnum.enumValues)[number] {
-  switch (clerkRole) {
-    case "org:owner_admin":
-      return "owner_admin";
-    case "org:attorney":
-      return "attorney";
-    case "org:paralegal":
-      return "paralegal";
-    default:
-      return "read_only";
-  }
-}
+// Keeps tenants and memberships in step with Clerk. memberships.role is a
+// copy for the record: authorization reads the role from the user's Clerk
+// session on every request (getCurrentTenant in src/lib/tenant.ts), so a
+// delivery that fails, is retried late or arrives out of order cannot leave
+// anyone with a role Clerk no longer gives them. What this webhook decides
+// is whether a membership row exists at all.
 
 type ClerkWebhookEvent = {
   type: string;

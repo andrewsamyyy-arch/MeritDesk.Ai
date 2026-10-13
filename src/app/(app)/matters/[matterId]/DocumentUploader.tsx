@@ -23,18 +23,16 @@ export function DocumentUploader({ matterId }: { matterId: string }) {
     setError(null);
     startTransition(async () => {
       try {
-        const { document, uploadUrl } = await initiateDocumentUploadAction({
+        const { document, uploadUrl, uploadHeaders } = await initiateDocumentUploadAction({
           matterId,
           fileName: file.name,
           contentType: file.type || "application/octet-stream",
           sizeBytes: file.size,
           type: docType,
         });
-        const res = await fetch(uploadUrl, {
-          method: "PUT",
-          headers: { "Content-Type": file.type || "application/octet-stream" },
-          body: file,
-        });
+        // The server's headers, exactly: the encryption header is part of
+        // the URL's signature, so S3 refuses the PUT without it.
+        const res = await fetch(uploadUrl, { method: "PUT", headers: uploadHeaders, body: file });
         if (!res.ok) throw new Error(`Upload failed (${res.status})`);
         if (fileInputRef.current) fileInputRef.current.value = "";
         // The bytes are in S3: queue the malware scan and text extraction.
@@ -54,8 +52,9 @@ export function DocumentUploader({ matterId }: { matterId: string }) {
   }
 
   return (
-    <div className="flex items-center gap-2">
+    <div className="flex flex-wrap items-center gap-2">
       <select
+        aria-label="Document type"
         className="rounded-md border border-black/15 bg-transparent px-2 py-1 text-xs dark:border-white/20"
         value={docType}
         onChange={(e) => setDocType(e.target.value as (typeof DOCUMENT_TYPES)[number][0])}
@@ -66,16 +65,18 @@ export function DocumentUploader({ matterId }: { matterId: string }) {
           </option>
         ))}
       </select>
-      <input ref={fileInputRef} type="file" className="text-xs" />
+      <input ref={fileInputRef} type="file" aria-label="File to upload" className="text-xs" />
       <button
         type="button"
         disabled={isPending}
         onClick={handleUpload}
         className="rounded-md bg-black px-3 py-1 text-xs font-medium text-white dark:bg-white dark:text-black disabled:opacity-50"
       >
-        {isPending ? "Uploading..." : "Upload"}
+        {isPending ? "Uploading..." : "Upload document"}
       </button>
-      {error && <span className="text-xs text-red-600">{error}</span>}
+      <span aria-live="polite" className="text-xs text-red-600">
+        {error}
+      </span>
     </div>
   );
 }

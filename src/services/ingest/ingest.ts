@@ -10,9 +10,10 @@ import { detectFileKind, type FileKind } from "@/lib/documents/file-kind";
 import {
   describeUntrustedToolSandbox,
   execUntrusted,
-  readToolOutput,
+  readToolOutputHead,
   UntrustedToolSandboxError,
 } from "@/services/sandbox/untrusted-exec";
+import { runClamScan } from "./clamav";
 
 /**
  * The document-ingest job (queue "document-ingest", run by src/worker.ts):
@@ -27,7 +28,9 @@ import {
  * status "error", never "clean". Not available on a Windows dev machine.
  * Every tool runs through execUntrusted (src/services/sandbox/untrusted-exec.ts):
  * no secrets in its environment, and on the worker image as an unprivileged
- * user with no network.
+ * user of its own with no network. What an extractor writes is read only up
+ * to MAX_EXTRACTED_TEXT_BYTES, however much it wrote, so a small file that
+ * expands to gigabytes of text cannot run the worker out of memory.
  *
  * The scan result is tied to the bytes scanned: the job records the S3
  * object version it read (documents.s3_version_id) together with "clean",
@@ -44,6 +47,9 @@ const MAX_INGEST_BYTES = 150 * 1024 * 1024;
 // Cap on stored extracted text (about 125K tokens of English). Longer text
 // is cut with a visible marker; the skill runner reads PDFs natively anyway.
 const MAX_EXTRACTED_TEXT_CHARS = 500_000;
+// What is read of an extractor's output file: at most 4 bytes per stored
+// character (UTF-8), so the cap above is reached without reading the rest.
+const MAX_EXTRACTED_TEXT_BYTES = MAX_EXTRACTED_TEXT_CHARS * 4;
 // clamscan loads the whole signature database on every run (tens of
 // seconds on a small VM), so its timeout is generous.
 const SCAN_TIMEOUT_MS = 8 * 60_000;
@@ -219,56 +225,47 @@ async function finish(doc: DocumentRow, fromStatus: "pending" | "clean", values:
 // ---------------------------------------------------------------------------
 
 /**
- * Scans one file with clamscan. clamscan (not clamdscan) on purpose: the
- * worker image runs no clamd daemon, and clamscan takes its size limits on
- * the command line, so --alert-exceeds-max reliably reports a file too big
- * to scan fully instead of passing it as clean (clamd applies its own
- * clamd.conf limits and passes oversized files silently unless that config
- * says otherwise). The cost is loading the signature database on every scan.
+ * Scans one file with clamscan (runClamScan in ./clamav.ts, which the form
+ * tools' scan of downloaded blank forms shares) and turns the outcome into
+ * the document's scan status. Only a scan that ran and found nothing is
+ * "clean"; a missing scanner, a refused sandbox or a failed run is "error".
  */
 async function scanWithClamAv(filePath: string, workDir: string): Promise<ScanResult> {
-  const maxMb = Math.ceil(MAX_INGEST_BYTES / (1024 * 1024));
-  const result = await runTool(
-    "clamscan",
-    [
-      "--no-summary",
-      "--stdout",
-      `--max-filesize=${maxMb}M`,
-      // Room for archives (a .docx is a zip) that expand while scanning.
-      `--max-scansize=${maxMb * 4}M`,
-      "--alert-exceeds-max=yes",
-      filePath,
-    ],
-    SCAN_TIMEOUT_MS,
-    workDir
-  );
-
-  if (result.missing) {
-    return {
-      status: "error",
-      message: "Not scanned: ClamAV (clamscan) is not installed on this worker, so the file could not be checked for malware.",
-    };
-  }
-  // Exit codes: 0 no virus found, 1 virus found, 2 an error occurred.
-  const found = /: (.+) FOUND\s*$/m.exec(result.stdout);
-  if (result.exitCode === 1 && found) {
-    const signature = found[1].trim();
-    if (signature.startsWith("Heuristics.Limits.Exceeded")) {
+  const scan = await runClamScan(filePath, { workDir, maxFileBytes: MAX_INGEST_BYTES, timeoutMs: SCAN_TIMEOUT_MS });
+  switch (scan.kind) {
+    case "clean":
+      return { status: "clean" };
+    case "not_installed":
       return {
         status: "error",
-        message: `Not scanned completely: the file exceeds ClamAV's scanning limits (${signature}), so it cannot be marked clean.`,
+        message: "Not scanned: ClamAV (clamscan) is not installed on this worker, so the file could not be checked for malware.",
+      };
+    case "found":
+      if (scan.limitsExceeded) {
+        return {
+          status: "error",
+          message: `Not scanned completely: the file exceeds ClamAV's scanning limits (${scan.signature}), so it cannot be marked clean.`,
+        };
+      }
+      return { status: "infected", signature: scan.signature };
+    case "sandbox_refused":
+      return { status: "error", message: `Not scanned: the worker ${scan.message}.` };
+    case "failed": {
+      // Summarized as runTool would have reported the same process error.
+      const result: ToolResult = {
+        missing: false,
+        exitCode: scan.exitCode,
+        stdout: scan.stdout ?? "",
+        stderr: scan.stderr ?? scan.message,
+        timedOut: scan.timedOut,
+        sandboxRefused: false,
+      };
+      return {
+        status: "error",
+        message: `Not scanned: ClamAV failed (${summarizeToolError(result)}). Check that the worker's signature database is present (freshclam).`,
       };
     }
-    return { status: "infected", signature };
   }
-  if (result.exitCode === 0) return { status: "clean" };
-  if (result.sandboxRefused) {
-    return { status: "error", message: `Not scanned: the worker ${result.stderr}.` };
-  }
-  return {
-    status: "error",
-    message: `Not scanned: ClamAV failed (${summarizeToolError(result)}). Check that the worker's signature database is present (freshclam).`,
-  };
 }
 
 // ---------------------------------------------------------------------------
@@ -328,14 +325,14 @@ async function extractPdf(filePath: string, workDir: string): Promise<Extraction
     };
   }
 
-  let raw: string;
+  let extracted: ExtractedText;
   try {
-    raw = await readExtractedText(outPath);
+    extracted = await readExtractedText(outPath);
   } catch (err) {
     return { text: null, pageCount, note: `No text extracted: ${err instanceof Error ? err.message : String(err)}.` };
   }
   // pdftotext ends every page with a form feed; label pages so skill runs can cite them.
-  const pages = raw.split("\f");
+  const pages = extracted.text.split("\f");
   if (pages.length > 1 && pages[pages.length - 1].trim() === "") pages.pop();
   pageCount ??= pages.length;
   const hasText = pages.some((p) => p.trim() !== "");
@@ -347,7 +344,7 @@ async function extractPdf(filePath: string, workDir: string): Promise<Extraction
     };
   }
   const labeled = pages.map((p, i) => `[Page ${i + 1}]\n${p.replace(/\s+$/, "")}`).join("\n\n");
-  return finishText(labeled, pageCount, null);
+  return finishText(labeled, pageCount, null, extracted.totalBytes);
 }
 
 async function extractDocx(filePath: string, workDir: string): Promise<Extraction> {
@@ -364,26 +361,43 @@ async function extractDocx(filePath: string, workDir: string): Promise<Extractio
     return { text: null, pageCount: null, note: `No text extracted from the Word file (${summarizeToolError(result)}).` };
   }
   try {
-    return finishText(await readExtractedText(outPath), null, null);
+    const extracted = await readExtractedText(outPath);
+    return finishText(extracted.text, null, null, extracted.totalBytes);
   } catch (err) {
     return { text: null, pageCount: null, note: `No text extracted: ${err instanceof Error ? err.message : String(err)}.` };
   }
 }
 
+type ExtractedText = { text: string; totalBytes: number };
+
 /**
- * The text file an extractor wrote, read safely (readToolOutput refuses a
- * symlink or a file the sandboxed tool did not create).
+ * The text file an extractor wrote, read safely (readToolOutputHead refuses
+ * a symlink or a file the sandboxed tool did not create) and only its first
+ * MAX_EXTRACTED_TEXT_BYTES; totalBytes is the file's full size.
  */
-async function readExtractedText(outPath: string): Promise<string> {
-  return readToolOutput(outPath, "utf-8");
+async function readExtractedText(outPath: string): Promise<ExtractedText> {
+  const { bytes, totalBytes } = await readToolOutputHead(outPath, MAX_EXTRACTED_TEXT_BYTES);
+  // A character cut at the end of the slice decodes as U+FFFD.
+  return { text: new TextDecoder("utf-8").decode(bytes), totalBytes };
 }
 
-/** Normalizes, caps and stores extracted text; empty text becomes null with a note. */
-function finishText(raw: string, pageCount: number | null, note: string | null): Extraction {
+/**
+ * Normalizes, caps and stores extracted text; empty text becomes null with a
+ * note. sourceBytes is the size of the extractor's output when only its
+ * first MAX_EXTRACTED_TEXT_BYTES were read.
+ */
+function finishText(raw: string, pageCount: number | null, note: string | null, sourceBytes?: number): Extraction {
   // Postgres text columns reject NUL characters.
   let text = raw.replaceAll("\u0000", "").replace(/\r\n?/g, "\n").trim();
   if (!text) {
     return { text: null, pageCount, note: note ?? "The file contains no extractable text." };
+  }
+  if (sourceBytes !== undefined && sourceBytes > MAX_EXTRACTED_TEXT_BYTES) {
+    // Only a prefix was read: the character count of the whole is unknown.
+    text = text.slice(0, MAX_EXTRACTED_TEXT_CHARS);
+    text += `\n\n[Text truncated: only the first ${text.length} characters of ${formatMb(sourceBytes)} of extracted text were stored.]`;
+    note = `Extracted text was cut to its first part (the extractor wrote ${formatMb(sourceBytes)}).`;
+    return { text, pageCount, note };
   }
   if (text.length > MAX_EXTRACTED_TEXT_CHARS) {
     const total = text.length;

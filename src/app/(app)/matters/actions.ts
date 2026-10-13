@@ -1,32 +1,82 @@
 "use server";
 
 import { revalidatePath } from "next/cache";
-import { EDITOR_ROLES, getCurrentTenant, requireRole } from "@/lib/tenant";
-import { createMatter, addMatterParty, type NewMatterInput } from "@/lib/matters/service";
-import { matterPartyRoleEnum } from "@/db/schema";
+import { EDITOR_ROLES, ForbiddenRoleError, getCurrentTenant, requireRole } from "@/lib/tenant";
+import {
+  createMatter,
+  addMatterParty,
+  isMatterPartyRole,
+  updateMatterDetails,
+  MatterRequestError,
+} from "@/lib/matters/service";
+import { matterDetailsInputSchema, matterIssuesMessage, newMatterInputSchema } from "@/lib/matters/details-schema";
 import { initiateDocumentUpload, getDocumentDownloadUrl, requestDocumentIngest } from "@/lib/documents/service";
 import { documentTypeEnum } from "@/db/schema";
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
-export async function createMatterAction(input: NewMatterInput) {
-  const { tenant, membership } = await getCurrentTenant();
+/**
+ * The matters list's create form. Its fields arrive from the browser, so
+ * they are validated here (case type and venue from their lists, dates as
+ * real YYYY-MM-DD dates) before anything is stored: skill runs read them.
+ */
+export async function createMatterAction(input: unknown) {
+  const { tenant, membership, userId } = await getCurrentTenant();
   requireRole(membership, EDITOR_ROLES, "create matters");
-  const row = await createMatter(tenant.id, input);
+  const parsed = newMatterInputSchema.safeParse(input);
+  if (!parsed.success) throw new Error(matterIssuesMessage(parsed.error));
+  const row = await createMatter(tenant.id, userId, parsed.data);
   revalidatePath("/matters");
   return row;
 }
 
-export async function addMatterPartyAction(
+/**
+ * The matter page's details form: status, venue, circuit, court and the key
+ * dates. Expected refusals (invalid input, a role that may not edit, a
+ * matter that is not this firm's) come back as { ok: false, error } rather
+ * than as a thrown error, whose message production builds would hide. The
+ * service records matter.update with the names of the changed fields.
+ */
+export async function updateMatterDetailsAction(
   matterId: string,
-  clientId: string,
-  role: (typeof matterPartyRoleEnum.enumValues)[number]
-) {
-  const { tenant, membership } = await getCurrentTenant();
+  input: unknown
+): Promise<{ ok: true; changedFields: string[] } | { ok: false; error: string }> {
+  // Arrives from the browser: check the shape before it reaches a uuid column.
+  if (typeof matterId !== "string" || !UUID_RE.test(matterId)) {
+    return { ok: false, error: "Invalid matter id." };
+  }
+  const { tenant, membership, userId } = await getCurrentTenant();
+  try {
+    requireRole(membership, EDITOR_ROLES, "edit matter details");
+    const parsed = matterDetailsInputSchema.safeParse(input);
+    if (!parsed.success) return { ok: false, error: matterIssuesMessage(parsed.error) };
+    const { changedFields } = await updateMatterDetails(tenant.id, userId, matterId, parsed.data);
+    if (changedFields.length > 0) {
+      revalidatePath(`/matters/${matterId}`);
+      revalidatePath("/matters");
+    }
+    return { ok: true, changedFields };
+  } catch (err) {
+    if (err instanceof MatterRequestError || err instanceof ForbiddenRoleError) return { ok: false, error: err.message };
+    throw err;
+  }
+}
+
+/**
+ * The matter page's add-party form. Every argument arrives from the browser
+ * (a Server Action can be called with anything), so the ids are checked for
+ * shape and the role against the list here, and the service checks that the
+ * matter and the client are this firm's. Returns only the new party's id.
+ */
+export async function addMatterPartyAction(matterId: unknown, clientId: unknown, role: unknown) {
+  if (typeof matterId !== "string" || !UUID_RE.test(matterId)) throw new Error("Invalid matter id");
+  if (typeof clientId !== "string" || !UUID_RE.test(clientId)) throw new Error("Invalid client id");
+  if (!isMatterPartyRole(role)) throw new Error("Invalid role");
+  const { tenant, membership, userId } = await getCurrentTenant();
   requireRole(membership, EDITOR_ROLES, "add parties to a matter");
-  const row = await addMatterParty(tenant.id, matterId, clientId, role);
+  const row = await addMatterParty(tenant.id, userId, matterId, clientId, role);
   revalidatePath(`/matters/${matterId}`);
-  return row;
+  return { id: row.id };
 }
 
 export async function initiateDocumentUploadAction(params: {

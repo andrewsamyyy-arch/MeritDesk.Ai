@@ -138,11 +138,18 @@ export const briefDraft = defineSkill({
       ...(assertions > 0 ? [`${assertions} factual assertion(s) need their record cite confirmed`] : []),
     ];
   },
-  tools: ["generate_document", "render_and_qa_docx"],
+  // read_prior_skill_reports: "Pull the element analysis from claim-evaluation
+  // if it exists, and the exhibit index from evidence-organizer if it exists,
+  // so the argument cites the record accurately"; legal-argument-research
+  // hands its research to this skill. Those exist only as the earlier runs'
+  // reports on the matter.
+  tools: ["read_prior_skill_reports", "generate_document", "render_and_qa_docx"],
   maxTokens: 128_000,
-  maxIterations: 16,
+  // The drafting budget (draft, render, fix, render, submit) plus the read
+  // of the earlier reports.
+  maxIterations: 18,
   needsNote: true,
   notePlaceholder:
-    "Case note for Draft brief or NOID rebuttal (optional): merits brief or NOID rebuttal; the hearing date and case number if not on the matter; which relief to argue if not all three; your resolved position on any criminal or other bar; the PSG wording to use; and the claim-evaluation findings or exhibit tab numbers if they are not in the uploaded documents.",
+    "Case note for Draft brief or NOID rebuttal (optional): merits brief or NOID rebuttal; the hearing date and case number if not on the matter; which relief to argue if not all three; your resolved position on any criminal or other bar; and the PSG wording to use.",
   applicableCaseTypes: ["asylum_affirmative", "asylum_defensive", "withholding_cat"],
 });

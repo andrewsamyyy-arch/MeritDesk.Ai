@@ -51,11 +51,11 @@ export const SKILL_CATEGORIES: { id: SkillCategory; label: string }[] = [
 export type SkillModule<TSchema extends z.ZodType = z.ZodType> = {
   /** Must equal the skills-content/<name>/ directory name. Kebab-case. */
   name: string;
-  /** Button text on the matter page, e.g. "Run packet review". */
+  /** Run button text on the matter page, e.g. "Run packet review"; the run list shows it without a leading "Run". */
   label: string;
   category: SkillCategory;
   kind: SkillKind;
-  /** One sentence, shown as the button tooltip. */
+  /** One sentence, shown under the label in the skill picker and in the run form; it is how attorneys tell similar skills apart. */
   description: string;
   /**
    * The submit_report input schema. Mirrors the SKILL.md's own output /
@@ -88,14 +88,14 @@ export type SkillModule<TSchema extends z.ZodType = z.ZodType> = {
    * round trip, and pause_turn continuation is one). Default 12; at most 40.
    */
   maxIterations?: number;
-  /** Show a free-text case note box for this skill on the matter page. */
+  /** Show the case note box in this skill's run form on the matter page. */
   needsNote?: boolean;
-  /** Placeholder text for that note box. Only meaningful with needsNote. */
+  /** "Case note for <label> (optional): <what to include>." The run form shows the part after the colon as help text above the note box. Only meaningful with needsNote. */
   notePlaceholder?: string;
   /**
    * Matter case types this skill is built for. Omit for skills that apply
-   * to any matter. The matter page only uses this to de-emphasize buttons;
-   * it never blocks a run.
+   * to any matter. The matter page lists these skills first and the rest
+   * under Other skills; it never blocks a run.
    */
   applicableCaseTypes?: readonly MatterCaseType[];
 };

@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { defineSkill } from "./types";
+import { LEGAL_AUTHORITY_FETCH_DOMAINS } from "../fetch-domains";
 
 // The report is the whole deliverable: the SKILL.md is research and
 // assessment ("not the drafted motion"; it hands off to brief-draft for
@@ -248,15 +249,20 @@ export const legalArgumentResearch = defineSkill({
   // (eoir-motion-self-review) and icpm-checklist.md / bia-checklist.md
   // (eoir-filing-compliance). The model sees it as load_motion_references.
   tools: ["load_motion_references_legal_argument_research"],
-  // No domain list (2.4): the SKILL.md names no source restriction (a
-  // research integration if one exists, otherwise the web). The bundled
-  // reference's precedent links are justice.gov PDFs, which web_fetch reads
-  // natively once a search has surfaced them; fetch_uscis_page returns page
-  // text only, so it is not added.
-  serverTools: ["web_search", "web_fetch"],
+  // Search stays open (2.4): the SKILL.md names no source restriction (a
+  // research integration if one exists, otherwise the web). web_fetch opens
+  // the legal-authority hosts in fetch-domains.ts only, since the run reads
+  // the client's documents. The bundled reference's precedent links are
+  // justice.gov PDFs, which web_fetch reads natively once a search has
+  // surfaced them; fetch_uscis_page returns page text only, so it is not added.
+  serverTools: ["web_search", { name: "web_fetch", allowedDomains: LEGAL_AUTHORITY_FETCH_DOMAINS }],
   maxIterations: 30,
   needsNote: true,
   notePlaceholder:
     "Case note for Run legal argument research (optional): the argument, claim or contemplated motion to research and the facts it turns on; the posture (before the IJ or the BIA, detained or not, stage of proceedings, next hearing or filing deadline); and the controlling circuit if it is not on the matter.",
-  applicableCaseTypes: ["asylum_defensive", "withholding_cat", "cancellation"],
+  // Any matter that can be in removal proceedings, as for the other EOIR
+  // skills (eoir-motion-self-review): its EOIR motions specialty applies to
+  // VAWA and I-130 matters before the court as much as to protection cases.
+  // Affirmative asylum and I-90 matters are not before EOIR.
+  applicableCaseTypes: ["asylum_defensive", "withholding_cat", "cancellation", "vawa", "i130"],
 });

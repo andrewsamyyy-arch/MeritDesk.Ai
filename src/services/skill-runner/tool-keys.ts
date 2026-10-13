@@ -20,8 +20,9 @@ export const TOOL_KEYS = [
   // (www.ecfr.gov/api/versioner/v1 only; the eCFR's web pages turn automated
   // clients away); every call is written to the run's verification log.
   "fetch_ecfr_section",
-  // Live fetch of an allowlisted government page (uscis.gov, justice.gov,
-  // travel.state.gov); every call is written to the run's verification log.
+  // Live fetch of an allowlisted government page (uscis.gov and
+  // egov.uscis.gov, justice.gov, travel.state.gov); every call is written to
+  // the run's verification log.
   "fetch_uscis_page",
   // packet-build's I-589 fill, exposed to the model as "fill_pdf_form": fills
   // the blank fillable I-589 (uploaded to the matter, or the current one
@@ -94,6 +95,11 @@ export const TOOL_KEYS = [
   // apply_corrections.py, a text file, or text pasted into the case note) and
   // stores the copy on the matter.
   "make_corrected_copy_orthography",
+  // Read-only: the latest completed report of each named firm skill (or of
+  // every skill) on the run's own matter, with its version, date, escalation
+  // flags and size-capped structured output (tools/prior-skill-reports.ts),
+  // for skills whose SKILL.md says to build on another skill's output.
+  "read_prior_skill_reports",
   // Renders a document's pages as images for the model's visual self-QA: one
   // generated earlier in the run (a Word file, or a PDF a form or packet tool
   // produced), or any clean Word file on the matter (by the document_id the

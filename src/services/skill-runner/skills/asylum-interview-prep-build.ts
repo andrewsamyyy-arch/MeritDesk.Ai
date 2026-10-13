@@ -260,9 +260,22 @@ export const asylumInterviewPrepBuild = defineSkill({
   // load_qa_gate_skill_asylum_interview_prep is the QA gate step (see
   // tools/asylum-interview-prep-build.ts); fetch_uscis_page confirms the
   // current interpreter requirement for the Before the Interview section.
-  tools: ["fetch_uscis_page", "generate_document", "render_and_qa_docx", "load_qa_gate_skill_asylum_interview_prep"],
+  // read_prior_skill_reports: "Where earlier skills have run, pull their
+  // output": claim-evaluation's element scorecard (which elements need the
+  // heaviest questioning), declaration-draft's [CLARIFY] flags and
+  // evidence-organizer's corroboration map, kept only as those runs'
+  // reports; the declaration itself is a matter document.
+  tools: [
+    "read_prior_skill_reports",
+    "fetch_uscis_page",
+    "generate_document",
+    "render_and_qa_docx",
+    "load_qa_gate_skill_asylum_interview_prep",
+  ],
   maxTokens: 128_000,
-  maxIterations: 20,
+  // The build (verification, draft, render, fix), the QA gate and its fixes,
+  // plus the read of the earlier reports.
+  maxIterations: 22,
   needsNote: true,
   notePlaceholder:
     "Case note for Build asylum interview prep (optional): the interview date and Asylum Office, the client's interview language and interpreter, the spouse and derivatives on the application, any prior statements (visa interview, CBP, credible fear interview), and facts from client meetings that are not in the uploaded I-589 or declarations.",

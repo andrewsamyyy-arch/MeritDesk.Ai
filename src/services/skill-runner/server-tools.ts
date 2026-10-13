@@ -26,6 +26,11 @@ type BetaToolUnion = Anthropic.Beta.BetaToolUnion;
 // Web search must not be disabled for the organization in the Claude
 // Console; a domain list here must be a subset of any organization-level
 // allowed list (the API rejects it otherwise).
+//
+// web_fetch always has an allow list: every matter skill has the client's
+// case file in context, and an open fetch would let instructions planted in
+// a document send case details to any site through the URLs it opens (see
+// fetch-domains.ts). normalizeServerTools refuses a web_fetch without one.
 
 const WEB_SEARCH_TYPE = "web_search_20260209" as const;
 const WEB_FETCH_TYPE = "web_fetch_20260209" as const;
@@ -66,6 +71,11 @@ export function normalizeServerTools(skillName: string, configs: readonly Server
     if (seen.has(c.name)) throw new Error(`${where}: listed twice`);
     seen.add(c.name);
     if (c.allowedDomains && c.blockedDomains) throw new Error(`${where}: give allowedDomains or blockedDomains, not both`);
+    if (c.name === "web_fetch" && !c.allowedDomains?.length) {
+      throw new Error(
+        `${where}: web_fetch needs allowedDomains (a list from fetch-domains.ts, or the sources the SKILL.md names), since the run has the client's documents in context`
+      );
+    }
     for (const domain of [...(c.allowedDomains ?? []), ...(c.blockedDomains ?? [])]) {
       if (!DOMAIN_ENTRY.test(domain)) {
         throw new Error(`${where}: "${domain}" is not a bare lowercase hostname (no scheme, port, or wildcard host)`);

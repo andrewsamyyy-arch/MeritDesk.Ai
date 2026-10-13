@@ -12,7 +12,8 @@
     "db:migrate": "tsx src/db/migrate.ts",
     "db:seed-skills": "tsx src/db/seed-skills.ts",
     "release": "npm run db:migrate && npm run db:seed-skills",
-    "worker": "tsx watch --conditions=react-server src/worker.ts"
+    "worker": "tsx watch --conditions=react-server src/worker.ts",
+    "worker:start": "node --conditions=react-server --import tsx src/worker.ts"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^0.117.1",

@@ -96,11 +96,15 @@ export const declarationDraft = defineSkill({
       ...output.flagsForTheAttorney,
     ];
   },
-  tools: ["generate_document", "render_and_qa_docx"],
+  // read_prior_skill_reports: "Note which relief is in play (from
+  // claim-evaluation if it's been run)"; that result exists only as the
+  // earlier run's report on the matter.
+  tools: ["read_prior_skill_reports", "generate_document", "render_and_qa_docx"],
   maxTokens: 128_000,
-  maxIterations: 16,
+  // The drafting budget plus the read of the earlier reports.
+  maxIterations: 18,
   needsNote: true,
   notePlaceholder:
-    "Case note for Draft declaration (optional): whose declaration (the respondent, or a witness and their relationship), the relief in play or the claim-evaluation result, the declarant's language, whether to revise a draft already on the matter, and any interview facts not in the uploaded documents.",
+    "Case note for Draft declaration (optional): whose declaration (the respondent, or a witness and their relationship), the relief in play if no claim evaluation has been run, the declarant's language, whether to revise a draft already on the matter, and any interview facts not in the uploaded documents.",
   applicableCaseTypes: ["asylum_affirmative", "asylum_defensive", "withholding_cat"],
 });

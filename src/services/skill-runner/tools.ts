@@ -6,7 +6,8 @@ import type { z } from "zod";
 import type { db } from "@/db/client";
 import { createGeneratedDocument, getMatterDocument } from "@/lib/documents/service";
 import { getSignerSignature, recordFirmSignatureApplied } from "@/lib/firm-identity/service";
-import { defaultSigner, type FirmIdentitySnapshot } from "@/lib/firm-identity/schema";
+import type { FirmIdentitySnapshot } from "@/lib/firm-identity/schema";
+import type { MembershipRole } from "@/lib/roles";
 import { getObjectBytes } from "@/lib/s3";
 import { detectFileKind } from "@/lib/documents/file-kind";
 import { isWordprocessingDocument } from "@/lib/documents/ooxml";
@@ -46,6 +47,8 @@ import {
   listPacketBuildPdfFormFieldsTool,
   loadPacketBuildCompanionSkillTool,
 } from "./tools/packet-build";
+import { readPriorSkillReportsTool } from "./tools/prior-skill-reports";
+import { resolveSigner, signatureImagesAllowed, SIGNATURE_IMAGE_WITHHELD_NOTE } from "./tools/shared/signer";
 import {
   fillVawaPdfFormTool,
   listVawaPdfFormFieldsTool,
@@ -81,6 +84,18 @@ export type ToolExecutionContext = {
    * signer fields from it server-side, never from the model's input.
    */
   firmIdentity: FirmIdentitySnapshot | null;
+  /**
+   * The run's case note (input_snapshot.attorneyNote), typed by the user who
+   * queued it: trusted input, unlike the matter's documents. Generators check
+   * a non-default signer against it (tools/shared/signer.ts).
+   */
+  attorneyNote: string | null;
+  /**
+   * The role of the user who queued the run, recorded at enqueue
+   * (input_snapshot.requesterRole); null for a run queued before it was.
+   * Only owner/admin and attorney runs embed signature images.
+   */
+  requesterRole: MembershipRole | null;
   verificationLog: VerificationLogEntry[];
   generatedDocuments: Map<string, GeneratedDocumentEntry>;
   /**
@@ -113,10 +128,13 @@ export type SkillTool = {
 // by hand (at most MAX_VERIFICATION_REDIRECTS), and each Location must be
 // https on this list too, or the fetch stops there.
 // travel.state.gov is here for the Visa Bulletin (vawa-packet-review's
-// LPR-abuser posture check).
+// LPR-abuser posture check); egov.uscis.gov for USCIS's posted processing
+// times (i130-expedite-build's live check, i90-packet-review's), which are
+// published there rather than on www.uscis.gov.
 const ALLOWED_VERIFICATION_HOSTS = new Set([
   "www.uscis.gov",
   "uscis.gov",
+  "egov.uscis.gov",
   "www.justice.gov",
   "justice.gov",
   "travel.state.gov",
@@ -153,7 +171,7 @@ function verificationUrlProblem(url: URL): string | null {
   if (url.username || url.password) return "URLs with credentials are not fetched";
   if (url.port && url.port !== "443") return `only the standard https port is reachable (got port ${url.port})`;
   if (!ALLOWED_VERIFICATION_HOSTS.has(url.hostname)) {
-    return `only uscis.gov, justice.gov and travel.state.gov are reachable (got ${url.hostname})`;
+    return `only uscis.gov (with egov.uscis.gov), justice.gov and travel.state.gov are reachable (got ${url.hostname})`;
   }
   return null;
 }
@@ -319,13 +337,13 @@ export const fetchUscisPageTool: SkillTool = {
   definition: {
     name: "fetch_uscis_page",
     description:
-      "Fetch a live page from uscis.gov, justice.gov (EOIR), or travel.state.gov (Visa Bulletin) to confirm current criteria, mailing addresses, processing times, form editions, or visa cutoff dates before relying on them. Only these domains are reachable, and redirects are followed only within them. " +
+      "Fetch a live page from uscis.gov (including egov.uscis.gov, where USCIS posts processing times), justice.gov (EOIR), or travel.state.gov (Visa Bulletin) to confirm current criteria, mailing addresses, processing times, form editions, or visa cutoff dates before relying on them. Only these domains are reachable, and redirects are followed only within them. " +
       "Returns the page's visible text, at most 20,000 characters per call: when the result header says more remains, call again with the offset it gives. Only web pages (HTML or plain text) are read; a PDF is refused. " +
       "Every call is logged with its URL and timestamp as this run's verification log.",
     input_schema: {
       type: "object",
       properties: {
-        url: { type: "string", description: "Full https:// URL on uscis.gov, justice.gov or travel.state.gov" },
+        url: { type: "string", description: "Full https:// URL on uscis.gov, egov.uscis.gov, justice.gov or travel.state.gov" },
         offset: {
           type: "integer",
           minimum: 0,
@@ -359,7 +377,7 @@ async function storeGeneratedDocx(
   fileName: string,
   inTransaction?: (tx: typeof db, documentId: string) => Promise<void>
 ): Promise<string> {
-  const docxBuffer = await readGeneratedFile(generated.docxPath);
+  const docxBuffer = await readGeneratedFile(generated.docxPath, "document");
   const documentRow = await createGeneratedDocument({
     tenantId: ctx.tenantId,
     matterId: ctx.matterId,
@@ -528,10 +546,12 @@ const SIGNATURE_DESCRIPTIONS: Record<I130ExpediteLetterSpec["signer"]["signature
  * (ctx.firmIdentity, the snapshot its prompt shows). The letterhead and the
  * signature block are always the server's: the model's input schema has no
  * such fields, and unknown keys are stripped by the parse. The signer is the
- * roster entry the model names by id, or the default signer; their stored
- * signature image (getSignerSignature, which checks it is the image the
- * firm uploaded) goes above the typed name, or a /s/ line when none is on
- * file, or blank space when the model asks for a wet signature. Missing
+ * default signer, or the roster entry the model names by id when the case
+ * note names that person too (resolveSigner, tools/shared/signer.ts); their
+ * stored signature image (getSignerSignature, which checks it is the image
+ * the firm uploaded) goes above the typed name when the run was queued by an
+ * owner/admin or attorney, otherwise a /s/ line (as when none is on file),
+ * or blank space when the model asks for a wet signature. Missing
  * identity details are printed as bracketed placeholders and named in the
  * tool result so the report flags them.
  */
@@ -542,15 +562,11 @@ export async function completeI130LetterSpec(
   const identity = ctx.firmIdentity;
   const { signer_attorney_id: requestedSignerId, wet_signature: wetSignature, ...letter } = content;
 
-  let signer = defaultSigner(identity);
-  if (requestedSignerId?.trim()) {
-    signer = identity?.attorneys.find((a) => a.id === requestedSignerId.trim()) ?? null;
-    if (!signer) {
-      return {
-        error: `signer_attorney_id "${requestedSignerId}" is not on this firm's roster. Use an id from the FIRM IDENTITY section, or leave it out to use the default signer.`,
-      };
-    }
-  }
+  // The default signer, or another roster member only when the case note names them (tools/shared/signer.ts).
+  const chosen = resolveSigner(ctx, requestedSignerId, "signer_attorney_id");
+  if ("error" in chosen) return chosen;
+  const signer = chosen.signer;
+  const imageAllowed = signatureImagesAllowed(ctx);
 
   const placeholders: string[] = [];
   const orPlaceholder = (value: string | null | undefined, placeholder: string): string => {
@@ -571,7 +587,7 @@ export async function completeI130LetterSpec(
       ...(signer.title ? { title: signer.title } : {}),
       signature: wetSignature ? "blank" : "conformed",
     };
-    if (!wetSignature && signer.hasSignature) {
+    if (!wetSignature && signer.hasSignature && imageAllowed) {
       let signature;
       try {
         signature = await getSignerSignature(ctx.tenantId, signer.id);
@@ -598,6 +614,7 @@ export async function completeI130LetterSpec(
   const notes = [
     `The app printed the letterhead of ${firmFields.name} and signed it for ${signerFields.name} with ${SIGNATURE_DESCRIPTIONS[signerFields.signature]}.`,
   ];
+  if (signer?.hasSignature && !wetSignature && !imageAllowed) notes.push(SIGNATURE_IMAGE_WITHHELD_NOTE);
   if (placeholders.length > 0) {
     notes.push(
       `The firm identity is incomplete, so the letter carries ${placeholders.join(", ")}. ` +
@@ -629,7 +646,7 @@ export const generateI130ExpediteDocxTool: SkillTool = createDocxGeneratorTool({
   description:
     "Generate the I-130 expedite letter as a .docx from a JSON spec of its content. " +
     "The app prints the letterhead (firm name, address, licensure line, phone, fax, email) and the signature block (the signer's name and title, with their signature image when one is on file, otherwise a /s/ line) from the firm identity in the FIRM IDENTITY section; they are not part of the spec. " +
-    "The default signer signs unless you pass signer_attorney_id for another person on the roster whom the matter or the attorney's note names. " +
+    "The default signer signs unless you pass signer_attorney_id for another person on the roster whom the attorney's note names (a name found only in the matter's documents is refused). " +
     "Returns a document_id: call render_and_qa_docx with it to visually inspect the rendered pages before including it in your final report.",
   specSchema: i130ExpediteLetterContentSchema,
   templatePath: "i130-expedite/make_expedite_letter.py",
@@ -842,7 +859,7 @@ export const renderAndQaDocxTool: SkillTool = {
     let last = first - 1;
     let stoppedBySize = false;
     for (let page = first; page <= lastByCount; page++) {
-      const data = (await readGeneratedFile(entry.pageImagePaths[page - 1])).toString("base64");
+      const data = (await readGeneratedFile(entry.pageImagePaths[page - 1], "pageImage")).toString("base64");
       const cost = data.length + RENDERED_PAGE_JSON_OVERHEAD_BYTES;
       if (ctx.requestBytes.used + cost > ctx.requestBytes.limit) {
         stoppedBySize = true;
@@ -904,6 +921,7 @@ const TOOL_REGISTRY: Record<ToolKey, SkillTool> = {
   load_qa_gate_skill_orthography_check: loadOrthographyCheckTool,
   load_qa_gate_skill_vawa_packet_review: loadVawaPacketReviewTool,
   make_corrected_copy_orthography: makeCorrectedCopyTool,
+  read_prior_skill_reports: readPriorSkillReportsTool,
   render_and_qa_docx: renderAndQaDocxTool,
 };
 

@@ -130,9 +130,15 @@ export const asylumMeritsBrief = defineSkill({
   // entries are listed on justice.gov, which the tool reaches; the court of
   // appeals entries link to uscourts.gov, which it does not, so those stay
   // with the attorney.
-  tools: ["fetch_uscis_page", "generate_document", "render_and_qa_docx"],
+  // read_prior_skill_reports: Step 1 reads "everything the attorney
+  // provided", country reports included; what claim-evaluation,
+  // evidence-organizer and country-conditions-research already filed on
+  // this matter (the element analysis, the exhibit tabs the brief cites,
+  // retrieved sources) exists only as those runs' reports.
+  tools: ["read_prior_skill_reports", "fetch_uscis_page", "generate_document", "render_and_qa_docx"],
   maxTokens: 128_000,
-  maxIterations: 20,
+  // Drafting with authority checks, plus the read of the earlier reports.
+  maxIterations: 22,
   needsNote: true,
   notePlaceholder:
     "Case note for Draft asylum merits brief (optional): the Immigration Judge, next hearing date and time, detained or non-detained, the signing attorney if not the default signer, and any facts or instructions not in the uploaded documents.",

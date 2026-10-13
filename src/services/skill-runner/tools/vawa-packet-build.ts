@@ -1,28 +1,34 @@
 import "server-only";
-import crypto from "node:crypto";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import type Anthropic from "@anthropic-ai/sdk";
 import { z } from "zod";
-import { and, desc, eq } from "drizzle-orm";
-import { withTenantContext } from "@/db/client";
-import { documents } from "@/db/schema";
-import { createGeneratedDocument, getMatterDocument } from "@/lib/documents/service";
-import { detectFileKind, looksLikePdf } from "@/lib/documents/file-kind";
+import { createGeneratedDocument } from "@/lib/documents/service";
+import { detectFileKind } from "@/lib/documents/file-kind";
 import {
-  defaultSigner,
   type FirmIdentitySnapshot,
   type FirmIdentitySnapshotAttorney,
 } from "@/lib/firm-identity/schema";
 import { getObjectBytes } from "@/lib/s3";
-import { execUntrusted, readToolOutput, UntrustedToolSandboxError } from "@/services/sandbox/untrusted-exec";
+import { execUntrusted, readToolOutput, TOOL_OUTPUT_LIMITS } from "@/services/sandbox/untrusted-exec";
 import { cleanupWorkDir, DOCX_TEMPLATES_DIR, rasterizePdfPages } from "@/services/docx-generator/generate";
 import { toJsonSchemaObject } from "../json-schema";
 import { createQaGateSkillTool } from "./companion-skills";
+import { firmDetailIn, nationalPhoneDigits, parseFirmAddress, splitPersonName } from "./shared/firm-values";
+import { chargeRequestBytes } from "./shared/request-bytes";
+import { resolveSigner } from "./shared/signer";
+import {
+  COMBINING_MARKS,
+  describeFormToolError,
+  downloadBlankForm,
+  findMatterDocument,
+  removeAllButPageImages,
+  safePdfFileName,
+  sha256,
+} from "./shared/uscis-forms";
 // Types only: tools.ts imports this module for its registry.
 import type { SkillTool, ToolExecutionContext } from "../tools";
-import type { VerificationLogEntry } from "../verification-log";
 
 /**
  * vawa-packet-build's tools beyond the shared ones.
@@ -36,19 +42,18 @@ import type { VerificationLogEntry } from "../verification-log";
  * (pypdf) sandboxed. The blank form is either of Section 6.1's two sources:
  * the blank the attorney uploaded to the matter (malware-clean, read at its
  * scanned version), or, when none is named, the current PDF from the form's
- * uscis.gov page. That PDF is found here, the way i90-packet-build's
- * fill_uscis_form_pdf finds its forms: fetch_uscis_page returns a page's text
- * without its links, so the tool fetches the form's page
+ * uscis.gov page. That PDF is found here, as i90-packet-build's
+ * fill_uscis_form_pdf finds its forms (downloadBlankForm in
+ * ./shared/uscis-forms.ts): the tool fetches the form's page
  * (https://www.uscis.gov/i-360, /i-485 or /i-765, or another uscis.gov page
  * the model names), takes the link to the form's own PDF from its HTML and
  * downloads that, https only and redirect-checked within uscis.gov; both
- * requests go to the run's verification log with their hashes. A downloaded
- * PDF is a file from the internet, and createGeneratedDocument stores the
- * filled copy as "clean", so ClamAV scans it before any parser reads it:
- * only a scan that ran and found nothing lets it be used, and otherwise the
- * model is told to ask for an upload (fail closed). Listing and filling read
- * the same download (a per-run cache). The fill logic is not VAWA-specific,
- * but the descriptions the model sees are written for this skill's Section 6.
+ * requests go to the run's verification log with their hashes. ClamAV scans
+ * the download before any parser reads it: only a scan that ran and found
+ * nothing lets it be used, and otherwise the model is told to ask for an
+ * upload (fail closed). Listing and filling read the same download (a
+ * per-run cache). The fill logic is not VAWA-specific, but the descriptions
+ * the model sees are written for this skill's Section 6.
  *
  * What the model cannot control (docs/ADDING_A_SKILL.md 2.8): the firm's and
  * the preparer's details. Section 6.2 wants the preparer part completed and
@@ -74,18 +79,12 @@ const FIELDS_FILE = "fields.json";
 const VALUES_FILE = "values.json";
 const FILLED_FILE = "filled.pdf";
 const REPORT_FILE = "report.json";
-const SCANNED_FORM_FILE = "download.pdf";
 const PDF_MIME = "application/pdf";
 // USCIS forms run to a few MB; anything near this is not a blank form (or
 // its uscis.gov page).
 const MAX_FORM_PDF_BYTES = 25 * 1024 * 1024;
 const FIELDS_TIMEOUT_MS = 120_000;
 const FILL_TIMEOUT_MS = 180_000;
-const FORM_FETCH_TIMEOUT_MS = 30_000;
-const MAX_FORM_REDIRECTS = 5;
-// clamscan loads the whole signature database on every run (tens of seconds
-// on a small VM), as in the document-ingest job, so its timeout is generous.
-const SCAN_TIMEOUT_MS = 8 * 60_000;
 // One listing's share of the conversation: an I-485 has several hundred
 // fields. A longer listing is cut at a field and the model asks for the rest
 // by page. The cap guards one call; what keeps the three forms' listings
@@ -97,9 +96,6 @@ const MAX_LISTING_CHARS = 150_000;
 const MAX_TOOLTIP_CHARS = 150;
 const TOOLTIP_HEAD_CHARS = 100;
 const TOOLTIP_TAIL_CHARS = 40;
-// JSON around the tool result in every later request, on top of the text.
-const RESULT_JSON_OVERHEAD_BYTES = 200;
-const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 // SKILL.md Hard Rule 8: plain ASCII in every deliverable. Line breaks only
 // for multi-line fields (the script checks which those are).
 const NON_ASCII = /[^\x20-\x7E\n]/;
@@ -108,9 +104,6 @@ const NON_ASCII = /[^\x20-\x7E\n]/;
 // drafting flag ([CLARIFY WITH CLIENT: ...], [ATTORNEY: VERIFY]) nor a
 // placeholder such as [FIRM NAME].
 const BRACKETED = /\[[^\]\n]*\]/;
-const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
-// Blank USCIS forms are published on uscis.gov only.
-const FORM_PDF_HOSTS = new Set(["www.uscis.gov", "uscis.gov"]);
 const VAWA_FORMS = ["I-360", "I-485", "I-765"] as const;
 type VawaForm = (typeof VAWA_FORMS)[number];
 // Each form's page on uscis.gov, which links its current fillable PDF and its
@@ -121,9 +114,6 @@ const FORM_PAGE_URLS: Record<VawaForm, string> = {
   "I-485": "https://www.uscis.gov/i-485",
   "I-765": "https://www.uscis.gov/i-765",
 };
-const HREF = /\bhref\s*=\s*["']([^"']+)["']/gi;
-// How many of a page's other PDF links an error lists for the model.
-const MAX_LISTED_PDF_LINKS = 15;
 // The form number in the edition line pdf_form.py reads ("Form I-485 Edition ...").
 const EDITION_FORM_NUMBER = /Form\s+([A-Z]{1,2}-\d+[A-Z]?)/;
 
@@ -297,86 +287,9 @@ type ScriptValue =
   | { field: string; value: string; fit?: true }
   | { field: string; checked: boolean; fit: true };
 
-function describeExecError(err: unknown): string {
-  if (err && typeof err === "object" && "code" in err && err.code === "ENOENT") {
-    return "required binary not found on PATH (python3 with pypdf, and pdftoppm, must be installed on the worker image)";
-  }
-  if (err instanceof Error) {
-    const withOutput = err as Error & { stderr?: string; stdout?: string };
-    const output = withOutput.stderr?.trim() || withOutput.stdout?.trim() || err.message;
-    // Windows ships a "python3" that only opens the Microsoft Store.
-    if (/Python was not found/i.test(output)) {
-      return "python3 is not installed on this machine (only the Windows Store alias is); forms are filled on the worker image";
-    }
-    // The script's own error ends its output; keep the end.
-    return output.length > 2000 ? `...${output.slice(-2000)}` : output;
-  }
-  return String(err);
-}
-
 // ---------------------------------------------------------------- the blank form
 
 type BlankForm = { bytes: Buffer; source: string; sha256: string };
-
-function sha256(bytes: Buffer): string {
-  return crypto.createHash("sha256").update(bytes).digest("hex");
-}
-
-type MatterDocument = {
-  id: string;
-  fileName: string;
-  mimeType: string | null;
-  malwareScanStatus: string;
-  s3Bucket: string;
-  s3Key: string;
-  s3VersionId: string | null;
-  version: number;
-  createdAt: Date;
-};
-
-/**
- * One of this matter's documents, named by id or by file name (the document
- * labels show file names; the inventory also lists each document_id). Returns an error the model can
- * act on instead of throwing.
- */
-async function findMatterDocument(reference: string, ctx: ToolExecutionContext): Promise<MatterDocument | string> {
-  // The label quotes the file name; take it with or without the quotes.
-  const ref = reference.trim().replace(/^"(.*)"$/, "$1").trim();
-  if (UUID.test(ref)) {
-    const doc = await getMatterDocument(ctx.tenantId, ctx.matterId, ref);
-    return doc ?? `No document with id ${ref} is on this matter.`;
-  }
-  const rows: MatterDocument[] = await withTenantContext(ctx.tenantId, (tx) =>
-    tx
-      .select({
-        id: documents.id,
-        fileName: documents.fileName,
-        mimeType: documents.mimeType,
-        malwareScanStatus: documents.malwareScanStatus,
-        s3Bucket: documents.s3Bucket,
-        s3Key: documents.s3Key,
-        s3VersionId: documents.s3VersionId,
-        version: documents.version,
-        createdAt: documents.createdAt,
-      })
-      .from(documents)
-      .where(
-        and(eq(documents.tenantId, ctx.tenantId), eq(documents.matterId, ctx.matterId), eq(documents.fileName, ref))
-      )
-      .orderBy(desc(documents.createdAt))
-  );
-  if (rows.length === 0) {
-    return `No document named "${ref}" is on this matter. Give the file name exactly as the document's label shows it, or the document's id.`;
-  }
-  const clean = rows.filter((r) => r.malwareScanStatus === "clean");
-  if (clean.length === 1) return clean[0];
-  if (clean.length === 0) return rows[0]; // refused below, with its scan status
-  return (
-    `Several documents on this matter are named "${ref}": ` +
-    clean.map((r) => `id ${r.id} (version ${r.version}, uploaded ${r.createdAt.toISOString().slice(0, 10)})`).join("; ") +
-    ". Call again with the id of the one to use."
-  );
-}
 
 /** Section 6.1 source 1: a matter PDF that passed the malware scan, read at its scanned version. */
 async function loadMatterBlankForm(reference: string, ctx: ToolExecutionContext): Promise<BlankForm | string> {
@@ -407,261 +320,37 @@ async function loadMatterBlankForm(reference: string, ctx: ToolExecutionContext)
   return { bytes, source: `matter document "${doc.fileName}" (id ${doc.id})`, sha256: sha256(bytes) };
 }
 
-/** Why a URL may not be fetched as a blank form, or null when it may. */
-function formUrlProblem(url: URL): string | null {
-  if (url.protocol !== "https:") return `only https:// URLs are reachable (got ${url.protocol}//${url.hostname})`;
-  if (url.username || url.password) return "URLs with credentials are not fetched";
-  if (url.port && url.port !== "443") return `only the standard https port is reachable (got port ${url.port})`;
-  if (!FORM_PDF_HOSTS.has(url.hostname)) return `blank forms are fetched from uscis.gov only (got ${url.hostname})`;
-  return null;
-}
-
-/** A response body, or null when it is larger than maxBytes (reading stops there). */
-async function readBodyUpTo(res: Response, maxBytes: number): Promise<Buffer | null> {
-  if (!res.body) return Buffer.alloc(0);
-  const reader = res.body.getReader();
-  const chunks: Uint8Array[] = [];
-  let total = 0;
-  for (;;) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    total += value.byteLength;
-    if (total > maxBytes) {
-      await reader.cancel().catch(() => {});
-      return null;
-    }
-    chunks.push(value);
-  }
-  return Buffer.concat(chunks);
-}
-
-type UscisResponse = { bytes: Buffer; url: URL };
-
-/**
- * One GET on uscis.gov, following redirects only within uscis.gov. Every
- * request that reached the site is written to the run's verification log (as
- * fetch_uscis_page entries: the same allow-listed, app-recorded retrieval),
- * with the hash of what came back, so the attorney can see which page and
- * which file the forms were filled from.
- */
-async function fetchFromUscis(rawUrl: string, form: VawaForm, ctx: ToolExecutionContext): Promise<UscisResponse | string> {
-  let current: URL;
-  try {
-    current = new URL(rawUrl.trim());
-  } catch {
-    return `Invalid URL: ${rawUrl}`;
-  }
-  const firstProblem = formUrlProblem(current);
-  if (firstProblem) return `Fetch blocked: ${firstProblem}.`;
-
-  const requestedUrl = current.toString();
-  const redirects: string[] = [];
-  const log = (status: number | string, extra: Partial<VerificationLogEntry> = {}) => {
-    ctx.verificationLog.push({
-      source: "fetch_uscis_page",
-      url: current.toString(),
-      ...(current.toString() !== requestedUrl ? { requestedUrl } : {}),
-      ...(redirects.length ? { redirects: [...redirects] } : {}),
-      fetchedAt: new Date().toISOString(),
-      status,
-      ...extra,
-    });
-  };
-  const signal = AbortSignal.timeout(FORM_FETCH_TIMEOUT_MS);
-
-  try {
-    for (let hop = 0; ; hop++) {
-      const res = await fetch(current.toString(), { signal, redirect: "manual" });
-      if (REDIRECT_STATUSES.has(res.status)) {
-        await res.body?.cancel().catch(() => {});
-        const location = res.headers.get("location");
-        if (!location) {
-          log(res.status);
-          return `Fetch failed: HTTP ${res.status} redirect with no Location.`;
-        }
-        let next: URL;
-        try {
-          next = new URL(location, current);
-        } catch {
-          log("redirect_blocked");
-          return "Fetch blocked: the page redirected to an invalid URL.";
-        }
-        const problem = formUrlProblem(next);
-        if (problem) {
-          log("redirect_blocked");
-          return `Fetch blocked: ${current.toString()} redirected to ${next.toString()}, and ${problem}.`;
-        }
-        if (hop >= MAX_FORM_REDIRECTS) {
-          log("too_many_redirects");
-          return `Fetch failed: more than ${MAX_FORM_REDIRECTS} redirects.`;
-        }
-        redirects.push(current.toString());
-        current = next;
-        continue;
-      }
-
-      if (!res.ok) {
-        await res.body?.cancel().catch(() => {});
-        log(res.status);
-        return `Fetch failed: HTTP ${res.status} from ${current.toString()}.`;
-      }
-      const bytes = await readBodyUpTo(res, MAX_FORM_PDF_BYTES);
-      if (!bytes) {
-        log("too_large");
-        return `Fetch failed: ${current.toString()} is larger than ${MAX_FORM_PDF_BYTES / (1024 * 1024)} MB, which no blank form or form page is.`;
-      }
-      log(res.status, {
-        contentHash: sha256(bytes).slice(0, 16),
-        title: looksLikePdf(bytes) ? `Blank Form ${form} (PDF)` : `Form ${form} page (searched for its PDF link)`,
-      });
-      return { bytes, url: current };
-    }
-  } catch (err) {
-    log(0);
-    return `Fetch failed: ${err instanceof Error ? err.message : String(err)}`;
-  }
-}
-
-/**
- * The links in a uscis.gov page's HTML to PDFs on uscis.gov, split into the
- * form's own fillable PDF (the file named after the form, "i-360.pdf", not
- * its instructions, "i-360instr.pdf") and the rest.
- */
-function pdfLinksIn(html: string, page: URL, form: VawaForm): { formPdfs: URL[]; otherPdfs: URL[] } {
-  const fileName = `/${form.toLowerCase()}.pdf`;
-  const links = new Map<string, URL>();
-  for (const match of html.matchAll(HREF)) {
-    let link: URL;
-    try {
-      link = new URL(match[1].replace(/&amp;/g, "&").trim(), page);
-    } catch {
-      continue;
-    }
-    link.hash = "";
-    if (formUrlProblem(link) || !link.pathname.toLowerCase().endsWith(".pdf")) continue;
-    links.set(link.toString(), link);
-  }
-  const all = [...links.values()];
-  const named = all.filter((link) => link.pathname.toLowerCase().endsWith(fileName));
-  // Where a page links more than one file of that name, the forms library's
-  // copy is the form.
-  const inFormsLibrary = named.filter((link) => link.pathname.toLowerCase().includes("/document/forms/"));
-  const formPdfs = inFormsLibrary.length > 0 ? inFormsLibrary : named;
-  return { formPdfs, otherPdfs: all.filter((link) => !formPdfs.includes(link)) };
-}
-
-/**
- * Scans a downloaded blank form with ClamAV, sandboxed, with the flags and
- * exit-code reading of the document-ingest job's scan (src/services/ingest/
- * ingest.ts scanWithClamAv). Fails closed: null only when clamscan ran and
- * found nothing; otherwise why the file is not used (infected, too large to
- * scan fully, scanner missing or failed, sandbox unavailable).
- */
-async function scanDownloadedForm(bytes: Buffer): Promise<string | null> {
-  const workDir = await fs.mkdtemp(path.join(os.tmpdir(), "formscan-"));
-  try {
-    const filePath = path.join(workDir, SCANNED_FORM_FILE);
-    await fs.writeFile(filePath, bytes);
-    const maxMb = Math.ceil(MAX_FORM_PDF_BYTES / (1024 * 1024));
-    try {
-      await execUntrusted(
-        "clamscan",
-        [
-          "--no-summary",
-          "--stdout",
-          `--max-filesize=${maxMb}M`,
-          `--max-scansize=${maxMb * 4}M`,
-          "--alert-exceeds-max=yes",
-          filePath,
-        ],
-        { workDir, timeoutMs: SCAN_TIMEOUT_MS }
-      );
-      // Exit code 0: no virus found.
-      return null;
-    } catch (err) {
-      if (err instanceof UntrustedToolSandboxError) return `the worker ${err.message}`;
-      const e = err as Error & { code?: string | number; stdout?: string; stderr?: string; killed?: boolean };
-      if (e.code === "ENOENT") return "ClamAV (clamscan) is not installed on this worker";
-      // Exit codes: 1 virus found, 2 an error occurred.
-      const found = /: (.+) FOUND\s*$/m.exec(e.stdout ?? "");
-      if (e.code === 1 && found) {
-        const signature = found[1].trim();
-        return signature.startsWith("Heuristics.Limits.Exceeded")
-          ? `the file exceeds ClamAV's scanning limits (${signature}), so it cannot be marked clean`
-          : `ClamAV detected ${signature}`;
-      }
-      if (e.killed) return "the malware scan timed out";
-      const detail = (e.stderr || e.stdout || e.message).trim().split("\n").filter(Boolean).slice(-2).join(" ");
-      return `ClamAV failed (${typeof e.code === "number" ? `exit ${e.code}: ` : ""}${detail.slice(0, 300)})`;
-    }
-  } finally {
-    await cleanupWorkDir(workDir);
-  }
-}
-
-// The blank forms this run downloaded, by form and requested URL, so the
-// listing and the fill read the same file and uscis.gov is asked once per
-// form; or why a download that failed its malware scan is not used, so it is
-// not fetched and scanned again. Keyed by the run's tool context, which lives
-// as long as the run.
-const downloadedBlankForms = new WeakMap<ToolExecutionContext, Map<string, BlankForm | string>>();
-
 /**
  * Section 6.1 source 2: the form's blank fillable PDF from uscis.gov, scanned
  * clean. rawUrl is the form's page (the default) or another uscis.gov page
- * that links it, whose HTML gives the PDF's address, or the PDF itself.
+ * that links it, whose HTML gives the PDF's address, or the PDF itself. The
+ * run reuses a download (downloadBlankForm), so the listing and the fill
+ * read the same file.
  */
 async function fetchBlankFormPdf(rawUrl: string, form: VawaForm, ctx: ToolExecutionContext): Promise<BlankForm | string> {
-  const cacheKey = `${form} ${rawUrl}`;
-  const cached = downloadedBlankForms.get(ctx)?.get(cacheKey);
-  if (cached !== undefined) return cached;
-
   const pending = `Ask for the current blank fillable Form ${form} to be uploaded to the matter (form_document), and until then deliver the answer table and say the PDF fill is pending the current blank form.`;
-  const first = await fetchFromUscis(rawUrl, form, ctx);
-  if (typeof first === "string") return `${first} ${pending}`;
-  let blank: BlankForm;
-  if (looksLikePdf(first.bytes)) {
-    blank = { bytes: first.bytes, source: first.url.toString(), sha256: sha256(first.bytes) };
-  } else {
-    // A web page: the PDF is the one it links under the form's own file name.
-    const { formPdfs, otherPdfs } = pdfLinksIn(first.bytes.toString("utf-8"), first.url, form);
-    if (formPdfs.length !== 1) {
-      const listed = (formPdfs.length > 1 ? formPdfs : otherPdfs).slice(0, MAX_LISTED_PDF_LINKS).map(String);
+  const download = await downloadBlankForm({ rawUrl, form, maxBytes: MAX_FORM_PDF_BYTES, logTag: "vawa-packet-build" }, ctx);
+  if (download.ok) return download.blank;
+  const failure = download.failure;
+  switch (failure.kind) {
+    case "fetch_failed":
+      return `${failure.message} ${pending}`;
+    case "no_single_form_link":
       return (
-        `${first.url.toString()} is a web page, and ` +
-        (formPdfs.length > 1
-          ? `it links ${formPdfs.length} files named ${form.toLowerCase()}.pdf: ${listed.join(", ")}. Call again with blank_form_url set to the one that is the current fillable Form ${form}.`
+        `${failure.page.toString()} is a web page, and ` +
+        (failure.formPdfCount > 1
+          ? `it links ${failure.formPdfCount} files named ${form.toLowerCase()}.pdf: ${failure.listed.join(", ")}. Call again with blank_form_url set to the one that is the current fillable Form ${form}.`
           : `it links no file named ${form.toLowerCase()}.pdf on uscis.gov` +
-            (listed.length > 0
-              ? `; the PDFs it links are ${listed.join(", ")}. If one of them is the fillable Form ${form}, call again with blank_form_url set to it.`
+            (failure.listed.length > 0
+              ? `; the PDFs it links are ${failure.listed.join(", ")}. If one of them is the fillable Form ${form}, call again with blank_form_url set to it.`
               : ".")) +
         ` Otherwise leave blank_form_url out to use ${FORM_PAGE_URLS[form]}. ${pending}`
       );
-    }
-    const pdf = await fetchFromUscis(formPdfs[0].toString(), form, ctx);
-    if (typeof pdf === "string") return `${pdf} ${pending}`;
-    if (!looksLikePdf(pdf.bytes)) {
-      return `${pdf.url.toString()}, the Form ${form} PDF link on ${first.url.toString()}, did not return a PDF. ${pending}`;
-    }
-    blank = {
-      bytes: pdf.bytes,
-      source: `${pdf.url.toString()} (linked from ${first.url.toString()})`,
-      sha256: sha256(pdf.bytes),
-    };
+    case "linked_file_not_pdf":
+      return `${failure.pdf.toString()}, the Form ${form} PDF link on ${failure.page.toString()}, did not return a PDF. ${pending}`;
+    case "scan_failed":
+      return `The blank Form ${form} downloaded from ${failure.blank.source} (sha256 ${failure.blank.sha256.slice(0, 16)}) is not used: it did not pass the malware scan (${failure.problem}). ${pending}`;
   }
-
-  // Before any parser reads it, and before a filled copy (stored "clean")
-  // can reach the matter.
-  const scanProblem = await scanDownloadedForm(blank.bytes);
-  const outcome: BlankForm | string = scanProblem
-    ? `The blank Form ${form} downloaded from ${blank.source} (sha256 ${blank.sha256.slice(0, 16)}) is not used: it did not pass the malware scan (${scanProblem}). ${pending}`
-    : blank;
-  if (scanProblem) console.warn(`[vawa-packet-build] blank Form ${form} from ${blank.source} refused: ${scanProblem}`);
-
-  const downloads = downloadedBlankForms.get(ctx) ?? new Map<string, BlankForm | string>();
-  downloads.set(cacheKey, outcome);
-  downloadedBlankForms.set(ctx, downloads);
-  return outcome;
 }
 
 /** The blank form from the source the model named: an uploaded blank, or the current one on uscis.gov. */
@@ -678,81 +367,9 @@ async function loadBlankForm(source: BlankFormSource, ctx: ToolExecutionContext)
 
 // ---------------------------------------------------------------- firm identity values
 
-type UnitType = "apt" | "ste" | "flr";
-type FirmAddress = {
-  street: string | null;
-  unitType: UnitType | null;
-  unitNumber: string | null;
-  city: string | null;
-  state: string | null;
-  zip: string | null;
-};
-
-// "<street lines>, City, ST 12345" once the address lines are joined; a
-// trailing country is dropped first.
-const CITY_STATE_ZIP = /^(.*\S)\s*,\s*([^,]+?)\s*,?\s+([A-Za-z]{2})\.?\s+(\d{5}(?:-\d{4})?)$/;
-const TRAILING_COUNTRY = /\s*,?\s*(USA|U\.S\.A\.|U\.S\.|United States(?: of America)?)\s*$/i;
-// A unit designator at the end of the street part, its number holding a digit
-// ("Suite 300", "Ste 4B"), so a street named "Floor Ave" is not read as one.
-const UNIT = /^(.*?)\s*,?\s*\b(apt\.?|apartment|ste\.?|suite|fl\.?|flr\.?|floor)\s*#?\s*([A-Za-z]?\d[A-Za-z0-9-]*)$/i;
-
-/**
- * The firm's address lines split the way USCIS forms ask for them. Nothing
- * that does not read as "street, City, ST ZIP" is guessed: those parts stay
- * null and their fields stay blank.
- */
-function parseFirmAddress(lines: readonly string[]): FirmAddress {
-  const joined = lines
-    .map((l) => l.trim())
-    .filter(Boolean)
-    .join(", ")
-    .replace(TRAILING_COUNTRY, "");
-  const empty: FirmAddress = { street: null, unitType: null, unitNumber: null, city: null, state: null, zip: null };
-  if (!joined) return empty;
-  const match = CITY_STATE_ZIP.exec(joined);
-  if (!match) return empty;
-  const [, streetPart, city, state, zip] = match;
-  const unit = UNIT.exec(streetPart);
-  const unitWord = unit?.[2].toLowerCase().replace(/\.$/, "");
-  const unitType: UnitType | null = !unitWord
-    ? null
-    : unitWord.startsWith("ap")
-      ? "apt"
-      : unitWord.startsWith("f")
-        ? "flr"
-        : "ste";
-  return {
-    street: (unit ? unit[1] : streetPart).replace(/,\s*$/, "").trim() || null,
-    unitType,
-    unitNumber: unit ? unit[3] : null,
-    city: city.trim(),
-    state: state.toUpperCase(),
-    zip,
-  };
-}
-
-const ESQUIRE = /,?\s*(esq\.?|esquire)\s*$/i;
-const NAME_SUFFIXES = new Set(["jr", "jr.", "sr", "sr.", "ii", "iii", "iv"]);
-
-/** A roster name split at spaces: first word given, last word family (with a Jr./III suffix). */
-function splitPersonName(fullName: string): { given: string; family: string } {
-  const tokens = fullName.replace(ESQUIRE, "").trim().split(/\s+/).filter(Boolean);
-  if (tokens.length === 0) return { given: "", family: "" };
-  if (tokens.length === 1) return { given: "", family: tokens[0] };
-  const family = [tokens.pop()!];
-  if (tokens.length > 1 && NAME_SUFFIXES.has(family[0].toLowerCase())) family.unshift(tokens.pop()!);
-  return { given: tokens[0], family: family.join(" ").replace(/,/g, "") };
-}
-
-/** A US phone number as its ten digits (a leading country code 1 dropped), or all its digits otherwise. */
-function phoneDigits(phone: string): string {
-  const digits = phone.replace(/\D/g, "");
-  return digits.length === 11 && digits.startsWith("1") ? digits.slice(1) : digits;
-}
-
-// Combining diacritical marks (U+0300 to U+036F), left after NFKD splits an
-// accented letter; built from char codes so this source file stays ASCII.
-const COMBINING_MARKS = new RegExp(`[${String.fromCharCode(0x300)}-${String.fromCharCode(0x36f)}]`, "g");
+// The address split, the name split and the typed-value check are shared with
+// the I-90 form tool (./shared/firm-values.ts). An address that does not read
+// as "street, City, ST ZIP" leaves every address field blank.
 
 /** A firm value in plain ASCII (Hard Rule 8), accents dropped; null when other characters remain. */
 function foldToAscii(value: string): string | null {
@@ -760,63 +377,22 @@ function foldToAscii(value: string): string | null {
   return NON_ASCII.test(folded) || folded.includes("\n") ? null : folded;
 }
 
-function normalizeText(value: string): string {
-  return value.toLowerCase().replace(/\s+/g, " ").trim();
-}
-
-/**
- * Which firm or roster detail a typed value carries, or null. Those details
- * reach a form only through firm_values, filled by the app (2.8).
- */
-function firmDetailIn(value: string, identity: FirmIdentitySnapshot | null): string | null {
-  const text = normalizeText(value);
-  if (!text || !identity) return null;
-  const firm = identity.firm;
-  if (firm?.legalName && text.includes(normalizeText(firm.legalName))) return "the firm's name";
-  if (firm?.email && text === normalizeText(firm.email)) return "the firm's email";
-  const digits = value.replace(/\D/g, "");
-  for (const number of [firm?.phone, firm?.fax]) {
-    const numberDigits = number?.replace(/\D/g, "") ?? "";
-    if (numberDigits.length >= 7 && digits === numberDigits && /^[\d\s().+-]+$/.test(value)) {
-      return "the firm's phone or fax number";
-    }
-  }
-  for (const attorney of identity.attorneys) {
-    const name = normalizeText(attorney.fullName.replace(ESQUIRE, ""));
-    if (name.length >= 5 && text.includes(name)) return `the name of ${attorney.fullName}, a roster member`;
-    if (attorney.barNumber && attorney.barNumber.length >= 4 && text === normalizeText(attorney.barNumber)) {
-      return "a roster member's bar number";
-    }
-    if (attorney.eoirId && attorney.eoirId.length >= 4 && text === normalizeText(attorney.eoirId)) {
-      return "a roster member's EOIR ID";
-    }
-    if (attorney.email && text === normalizeText(attorney.email)) return "a roster member's email";
-  }
-  return null;
-}
-
 type CompletedFirmValues = { items: ScriptValue[]; notes: string[] } | { error: string };
 
 /**
  * The firm_values the model named, filled from the run's firm identity: the
- * preparer is the roster entry preparer_attorney_id names, or the default
- * signer; the address and phone are the firm's. A detail the identity does
- * not have leaves its field blank, and the notes say so, so the report flags
- * it (Section 6.2 wants the preparer part completed).
+ * preparer is the default signer, or the roster entry preparer_attorney_id
+ * names when the case note names that person too (resolveSigner,
+ * tools/shared/signer.ts); the address and phone are the firm's. A detail
+ * the identity does not have leaves its field blank, and the notes say so,
+ * so the report flags it (Section 6.2 wants the preparer part completed).
  */
 function completeFirmValues(request: FillPdfFormInput, ctx: ToolExecutionContext): CompletedFirmValues {
   const entries = request.firm_values ?? [];
   const identity = ctx.firmIdentity;
-  let preparer: FirmIdentitySnapshotAttorney | null = defaultSigner(identity);
-  const attorneyId = request.preparer_attorney_id?.trim();
-  if (attorneyId) {
-    preparer = identity?.attorneys.find((a) => a.id === attorneyId) ?? null;
-    if (!preparer) {
-      return {
-        error: `preparer_attorney_id "${attorneyId}" is not on this firm's roster. Use an id from the FIRM IDENTITY section, or leave it out for the default signer.`,
-      };
-    }
-  }
+  const chosen = resolveSigner(ctx, request.preparer_attorney_id, "preparer_attorney_id");
+  if ("error" in chosen) return chosen;
+  const preparer: FirmIdentitySnapshotAttorney | null = chosen.signer;
   if (entries.length === 0) return { items: [], notes: [] };
 
   const firm = identity?.firm ?? null;
@@ -856,7 +432,7 @@ function completeFirmValues(request: FillPdfFormInput, ctx: ToolExecutionContext
       case "firm_phone":
         return text(firm?.phone);
       case "firm_phone_digits":
-        return text(firm?.phone ? phoneDigits(firm.phone) : null);
+        return text(firm?.phone ? nationalPhoneDigits(firm.phone) : null);
       case "firm_email":
         return text(firm?.email);
     }
@@ -920,31 +496,6 @@ function completeFirmValues(request: FillPdfFormInput, ctx: ToolExecutionContext
 }
 
 // ---------------------------------------------------------------- list_pdf_form_fields
-
-/**
- * The model's file name made safe for the documents list and the S3 key it
- * becomes part of: printable ASCII letters, digits, spaces and . _ - ( ) only,
- * always ending in .pdf.
- */
-function safePdfFileName(raw: string): string {
-  const base = raw
-    .normalize("NFKD")
-    .replace(COMBINING_MARKS, "")
-    .replace(/\.pdf$/i, "")
-    .replace(/[^A-Za-z0-9 ._()-]+/g, " ")
-    .replace(/\s+/g, " ")
-    .replace(/^[\s.]+|[\s.]+$/g, "")
-    .slice(0, 100)
-    .trim();
-  return `${base || "Filled Form"}.pdf`;
-}
-
-/** Removes everything in workDir except the page images render_and_qa_docx reads later. */
-async function removeAllButPageImages(workDir: string): Promise<void> {
-  for (const entry of await fs.readdir(workDir)) {
-    if (!/^page.*\.jpg$/.test(entry)) await fs.rm(path.join(workDir, entry), { recursive: true, force: true });
-  }
-}
 
 function shortTooltip(tooltip: string | null): string {
   const text = (tooltip ?? "").replace(/\s+/g, " ").trim();
@@ -1014,9 +565,9 @@ async function executeListPdfFormFields(input: unknown, ctx: ToolExecutionContex
         timeoutMs: FIELDS_TIMEOUT_MS,
       });
     } catch (err) {
-      return { content: `Could not read the form fields of the blank Form ${form} (${blank.source}): ${describeExecError(err)}`, isError: true };
+      return { content: `Could not read the form fields of the blank Form ${form} (${blank.source}): ${describeFormToolError(err)}`, isError: true };
     }
-    const raw = fieldListingSchema.safeParse(JSON.parse(await readToolOutput(path.join(workDir, FIELDS_FILE), "utf-8")));
+    const raw = fieldListingSchema.safeParse(JSON.parse(await readToolOutput(path.join(workDir, FIELDS_FILE), { maxBytes: TOOL_OUTPUT_LIMITS.report, encoding: "utf-8" })));
     if (!raw.success) {
       return { content: `pdf_form.py fields wrote an unexpected listing: ${raw.error.message}`, isError: true };
     }
@@ -1092,8 +643,7 @@ async function executeListPdfFormFields(input: unknown, ctx: ToolExecutionContex
   const content = [...header, ...lines, ...footer].join("\n");
 
   // The listing stays in every later request of the run.
-  const cost = JSON.stringify(content).length + RESULT_JSON_OVERHEAD_BYTES;
-  if (ctx.requestBytes.used + cost > ctx.requestBytes.limit) {
+  if (!chargeRequestBytes(ctx, content)) {
     return {
       content:
         "The field listing does not fit: the conversation is too close to the API's request size limit. " +
@@ -1101,7 +651,6 @@ async function executeListPdfFormFields(input: unknown, ctx: ToolExecutionContex
       isError: true,
     };
   }
-  ctx.requestBytes.used += cost;
   return { content };
 }
 
@@ -1171,9 +720,9 @@ async function executeFillPdfForm(input: unknown, ctx: ToolExecutionContext) {
         timeoutMs: FILL_TIMEOUT_MS,
       });
     } catch (err) {
-      return { content: `Could not fill the blank Form ${request.form} (${blank.source}): ${describeExecError(err)}`, isError: true };
+      return { content: `Could not fill the blank Form ${request.form} (${blank.source}): ${describeFormToolError(err)}`, isError: true };
     }
-    const report = fillReportSchema.safeParse(JSON.parse(await readToolOutput(path.join(workDir, REPORT_FILE), "utf-8")));
+    const report = fillReportSchema.safeParse(JSON.parse(await readToolOutput(path.join(workDir, REPORT_FILE), { maxBytes: TOOL_OUTPUT_LIMITS.report, encoding: "utf-8" })));
     if (!report.success) {
       return { content: `pdf_form.py fill wrote an unexpected report: ${report.error.message}`, isError: true };
     }
@@ -1186,7 +735,7 @@ async function executeFillPdfForm(input: unknown, ctx: ToolExecutionContext) {
     const filled = report.data;
 
     const pdfPath = path.join(workDir, FILLED_FILE);
-    const pdfBytes = await readToolOutput(pdfPath);
+    const pdfBytes = await readToolOutput(pdfPath, { maxBytes: TOOL_OUTPUT_LIMITS.document });
     let pageImagePaths: string[];
     try {
       pageImagePaths = await rasterizePdfPages(workDir, pdfPath);
@@ -1197,7 +746,7 @@ async function executeFillPdfForm(input: unknown, ctx: ToolExecutionContext) {
     // page images are, for render_and_qa_docx.
     await removeAllButPageImages(workDir);
 
-    const fileName = safePdfFileName(request.file_name);
+    const fileName = safePdfFileName(request.file_name, "Filled Form");
     const row = await createGeneratedDocument({
       tenantId: ctx.tenantId,
       matterId: ctx.matterId,

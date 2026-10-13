@@ -2,6 +2,7 @@ import { Pool } from "@neondatabase/serverless";
 import { drizzle } from "drizzle-orm/neon-serverless";
 import { sql } from "drizzle-orm";
 import * as schema from "./schema";
+import { sanitizeDatabaseError } from "@/lib/errors/safe-error";
 
 if (!process.env.DATABASE_URL) {
   throw new Error("DATABASE_URL is not set. Copy .env.example to .env.local and fill it in.");
@@ -17,19 +18,79 @@ const pool = new Pool({ connectionString: process.env.DATABASE_URL });
 export const db = drizzle(pool, { schema });
 
 /**
- * Runs `callback` inside a transaction with `app.tenant_id` set via SET LOCAL,
- * so RLS policies scope every query to that tenant. This is defense-in-depth
- * alongside explicit `.where(eq(table.tenantId, tenantId))` filters in query
- * code — never rely on RLS as the only isolation layer.
+ * Thrown on the first transaction when DATABASE_URL connects as a role that
+ * row-level security does not apply to. FORCE ROW LEVEL SECURITY binds a
+ * table's owner, but never a superuser or a role with BYPASSRLS (Neon's
+ * project owner role may be one), and with such a role every policy in the
+ * migrations is silently inert.
+ */
+export class DatabaseRoleBypassesRlsError extends Error {
+  constructor(role: string, reason: string) {
+    super(
+      `DATABASE_URL connects as "${role}", which ${reason}, so row-level security would not isolate tenants. ` +
+        "Connect the app and the worker as a role created with NOSUPERUSER NOBYPASSRLS that does not own the tables, " +
+        'and keep the owner role for migrations (MIGRATION_DATABASE_URL); see README "Database roles".'
+    );
+    this.name = "DatabaseRoleBypassesRlsError";
+  }
+}
+
+let roleCheck: Promise<void> | null = null;
+
+/**
+ * Refuses to run tenant queries as a role RLS does not apply to. Checked once
+ * per process, on the first transaction (the web app) or at startup (the
+ * worker calls it before taking jobs); a failed check fails every later
+ * transaction the same way, so nothing runs without the database's
+ * isolation layer.
+ */
+export function assertDatabaseRoleEnforcesRls(): Promise<void> {
+  roleCheck ??= (async () => {
+    let row: { role: string; rolsuper: boolean; rolbypassrls: boolean } | undefined;
+    try {
+      const result = await db.execute<{ role: string; rolsuper: boolean; rolbypassrls: boolean }>(
+        sql`select current_user as role, rolsuper, rolbypassrls from pg_roles where rolname = current_user`
+      );
+      row = result.rows[0];
+    } catch (err) {
+      // The database could not be reached: check again next time instead of failing for good.
+      roleCheck = null;
+      throw sanitizeDatabaseError(err);
+    }
+    if (!row) throw new DatabaseRoleBypassesRlsError("(unknown)", "could not be found in pg_roles");
+    if (row.rolsuper) throw new DatabaseRoleBypassesRlsError(row.role, "is a superuser");
+    if (row.rolbypassrls) throw new DatabaseRoleBypassesRlsError(row.role, "has BYPASSRLS");
+  })();
+  return roleCheck;
+}
+
+/**
+ * Runs `callback` inside a transaction with `app.tenant_id` set for that
+ * transaction only, so RLS policies scope every query to that tenant. This is
+ * defense-in-depth alongside explicit `.where(eq(table.tenantId, tenantId))`
+ * filters in query code — never rely on RLS as the only isolation layer.
+ *
+ * set_config(..., true) rather than SET LOCAL: SET takes no bind parameters,
+ * and the tenant id must stay a bound value, never SQL text. It is still
+ * transaction-local. Once a connection has had the setting, Postgres reports
+ * it as '' (not NULL) in later transactions on that connection; the policies
+ * read it through nullif (0006_rls_tenant_setting.sql).
+ *
+ * Database errors are rethrown without their bound values (sanitizeDatabaseError).
  */
 export async function withTenantContext<T>(
   tenantId: string,
   callback: (tx: typeof db) => Promise<T>
 ): Promise<T> {
-  return db.transaction(async (tx) => {
-    await tx.execute(sql`SET LOCAL app.tenant_id = ${tenantId}`);
-    return callback(tx as unknown as typeof db);
-  });
+  await assertDatabaseRoleEnforcesRls();
+  try {
+    return await db.transaction(async (tx) => {
+      await tx.execute(sql`select set_config('app.tenant_id', ${tenantId}, true)`);
+      return callback(tx as unknown as typeof db);
+    });
+  } catch (err) {
+    throw sanitizeDatabaseError(err);
+  }
 }
 
 /**
@@ -41,8 +102,13 @@ export async function withTenantContext<T>(
 export async function withServiceContext<T>(
   callback: (tx: typeof db) => Promise<T>
 ): Promise<T> {
-  return db.transaction(async (tx) => {
-    await tx.execute(sql`SET LOCAL app.is_service_role = 'true'`);
-    return callback(tx as unknown as typeof db);
-  });
+  await assertDatabaseRoleEnforcesRls();
+  try {
+    return await db.transaction(async (tx) => {
+      await tx.execute(sql`SET LOCAL app.is_service_role = 'true'`);
+      return callback(tx as unknown as typeof db);
+    });
+  } catch (err) {
+    throw sanitizeDatabaseError(err);
+  }
 }

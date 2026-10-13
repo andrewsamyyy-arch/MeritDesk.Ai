@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { defineSkill } from "./types";
+import { LEGAL_AUTHORITY_FETCH_DOMAINS } from "../fetch-domains";
 
 // One comment under BLOCKING, SHOULD-FIX or OPTIONAL. The SKILL.md: "For
 // each comment give three things and nothing else": Location, Problem, Fix.
@@ -138,9 +139,11 @@ export const eoirMotionSelfReview = defineSkill({
   // and pulls up the text around every quotation; for an authority not in
   // the tabs that means retrieving it, never recalling it. web_fetch also
   // reads the decision PDFs behind the motion-elements.md "Recent updates".
-  // No domain list: the SKILL.md names no sources. Default page size,
-  // because the outcome of a decision is usually at its end.
-  serverTools: ["web_search", "web_fetch"],
+  // Search stays open (the SKILL.md names no sources); web_fetch opens the
+  // legal-authority hosts in fetch-domains.ts only, since the run reads the
+  // matter's documents. Default page size, because the outcome of a
+  // decision is usually at its end.
+  serverTools: ["web_search", { name: "web_fetch", allowedDomains: LEGAL_AUTHORITY_FETCH_DOMAINS }],
   maxIterations: 20,
   needsNote: true,
   notePlaceholder:

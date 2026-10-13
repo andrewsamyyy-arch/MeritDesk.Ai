@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { defineSkill } from "./types";
+import { COUNTRY_CONDITIONS_FETCH_DOMAINS } from "../fetch-domains";
 
 // The report is the whole deliverable: the skill hands its sources to the
 // attorney (and, if asked, on to evidence-organizer), so there is no
@@ -142,9 +143,12 @@ export const countryConditionsResearch = defineSkill({
   outputSchema: countryConditionsResearchOutputSchema,
   extractEscalationFlags: (output) => countryConditionsResearchEscalationFlags(output),
   tools: [],
-  // Accepted sources and tiers come from the practice profile, so no domain
-  // allow list here (2.4): DOS and HRW are the SKILL.md's priority, not its limit.
-  serverTools: ["web_search", "web_fetch"],
+  // Accepted sources and tiers come from the practice profile, so search
+  // stays open (2.4): DOS and HRW are the SKILL.md's priority, not its limit.
+  // web_fetch opens only the country-conditions hosts in fetch-domains.ts,
+  // since the run reads the client's declaration; a source elsewhere is
+  // reported as a search result, not as retrieved.
+  serverTools: ["web_search", { name: "web_fetch", allowedDomains: COUNTRY_CONDITIONS_FETCH_DOMAINS }],
   maxIterations: 24,
   needsNote: true,
   notePlaceholder:

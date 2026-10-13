@@ -1,13 +1,18 @@
 import { z } from "zod";
 import { defineSkill } from "./types";
 
-// The report is the whole deliverable: the SKILL.md's "Output format" is a
-// work-product report whose item 1 is the exhibit index itself (step 3's
-// Index of Documents, keyed to tabs), so there is no generated document and
-// no generator tool. The skill organizes the record it is given; it does not
-// research country conditions (country-conditions-research does). Its web
-// tools serve only "Before anything": checking the deadline, cover-page and
-// service rules against the current manual and the court's LOP (see tools).
+// The SKILL.md's "Output format" is a work-product report whose item 1 is
+// the exhibit index itself, and step 3 produces "an Index of Documents /
+// table of contents keyed to tabs" for the filing-ready packet, with step
+// 7's filing checklist. The report keeps every item as structured data (the
+// view and the escalation flags read them); the Index of Documents and the
+// filing checklist are also built as a Word document with generate_document
+// (rule 2.1.9), named by indexOfDocuments.generatedIndexOfDocumentsDocumentId.
+// The skill organizes the record it is given; it does not research country
+// conditions (country-conditions-research does, and hands its sources to this
+// skill). Its web tools serve only "Before anything": checking the deadline,
+// cover-page and service rules against the current manual and the court's
+// LOP (see tools).
 
 // Step 2's elements ("the same elements as claim-evaluation"), named in the
 // descriptions below so every item of the report uses one vocabulary.
@@ -136,7 +141,7 @@ export const evidenceOrganizerOutputSchema = z.object({
     recommendedAdditions: z
       .array(z.string())
       .describe(
-        "Sources to add, named by publisher and report series; never an edition, date, title or URL not seen in the record. Empty if none"
+        "Sources to add, named by publisher and report series; never an edition, date, title or URL not seen in the record or in a country-conditions-research report read in this run. Empty if none"
       ),
     expertDeclaration: z
       .array(z.string())
@@ -162,6 +167,27 @@ export const evidenceOrganizerOutputSchema = z.object({
       .optional()
       .describe("Only when the practice profile shows ECAS electronic filing enabled; omitted otherwise (paper filing checklist)"),
   }),
+  // Step 3's Index of Documents as the Word document that goes in the packet:
+  // the exhibit index (item 1) in the firm's house-style tabbing, then the
+  // filing checklist (item 6). Not a SKILL.md item of its own, so it comes
+  // after them; the text stays in the Word file (rule 2.1.9).
+  indexOfDocuments: z.object({
+    generatedIndexOfDocumentsDocumentId: z
+      .string()
+      .describe(
+        "document_id returned by generate_document for the final Index of Documents (item 1 keyed to tabs, then item 6's filing checklist); empty if none could be generated"
+      ),
+    notGeneratedReason: z
+      .string()
+      .optional()
+      .describe("Why no Word document could be generated; only when generatedIndexOfDocumentsDocumentId is empty"),
+    pageCount: z
+      .number()
+      .int()
+      .min(0)
+      .nullable()
+      .describe("Pages in the final document as rendered by render_and_qa_docx; null if it could not be rendered"),
+  }),
 });
 export type EvidenceOrganizerOutput = z.infer<typeof evidenceOrganizerOutputSchema>;
 
@@ -186,10 +212,12 @@ export const evidenceOrganizer = defineSkill({
   category: "asylum",
   kind: "build",
   description:
-    "Organizes an asylum or EOIR evidentiary record into a tabbed exhibit index with an element-to-evidence matrix, corroboration gaps, a country-conditions currency check, a translation and certification to-do list, and a filing checklist.",
+    "Organizes an asylum or EOIR evidentiary record into a tabbed exhibit index with an element-to-evidence matrix, corroboration gaps, a country-conditions currency check, a translation and certification to-do list, and a filing checklist, with the Index of Documents and the checklist as a Word document.",
   outputSchema: evidenceOrganizerOutputSchema,
   // The output has no flags item, so the flags are what the SKILL.md tells
-  // the attorney to act on, most urgent first: an unconfirmed venue, every
+  // the attorney to act on, most urgent first: a missing Word Index of
+  // Documents (so a run that produced none is never mistaken for one that
+  // did), an unconfirmed venue, every
   // deadline and service rule flagged "confirm against ICPM / court LOP",
   // documents still needing translation or certification, the corroboration
   // gaps (REAL ID Act), files the run could not read (to map by hand),
@@ -197,10 +225,17 @@ export const evidenceOrganizer = defineSkill({
   // ("flag it"), and stale or missing country conditions and any expected
   // expert declaration ("flag where an expert declaration is expected").
   extractEscalationFlags: (output) => {
-    const { filingChecklist, countryConditionsStatus: conditions } = output;
+    const { filingChecklist, countryConditionsStatus: conditions, indexOfDocuments } = output;
     const notReviewed = output.exhibitIndex.filter(wasNotReviewed);
     return [
       ...new Set([
+        ...(indexOfDocuments.generatedIndexOfDocumentsDocumentId.trim()
+          ? []
+          : [
+              `No Index of Documents was generated in this run${
+                indexOfDocuments.notGeneratedReason ? `: ${indexOfDocuments.notGeneratedReason}` : "."
+              }`,
+            ]),
         ...(filingChecklist.venue === null
           ? [
               "Venue not confirmed (EOIR defensive or USCIS Asylum Office affirmative): the cover sheet, filing mechanics and deadlines depend on it",
@@ -238,7 +273,13 @@ export const evidenceOrganizer = defineSkill({
   // with offset. It cannot search, and it refuses PDFs, which is how court
   // standing orders and Asylum Office procedure documents are often posted:
   // web_search below finds them and web_fetch reads them, PDFs included.
-  tools: ["fetch_uscis_page"],
+  // generate_document and render_and_qa_docx: step 3's Index of Documents
+  // and step 7's filing checklist as the packet's Word document.
+  // read_prior_skill_reports: country-conditions-research hands its sources
+  // to this skill ("Hand the raw material to evidence-organizer next"), and
+  // step 2 maps to claim-evaluation's elements; both exist only as those
+  // runs' reports on the matter.
+  tools: ["read_prior_skill_reports", "fetch_uscis_page", "generate_document", "render_and_qa_docx"],
   // Limited to the filing sources of truth the SKILL.md names: the ICPM and
   // the court's pages on justice.gov (EOIR), Asylum Office practice on
   // uscis.gov. ecfr.gov is left out (its pages send automated clients to an
@@ -250,9 +291,10 @@ export const evidenceOrganizer = defineSkill({
     { name: "web_search", allowedDomains: ["justice.gov/eoir", "uscis.gov"] },
     { name: "web_fetch", maxUses: 5, allowedDomains: ["justice.gov", "uscis.gov"] },
   ],
-  // A report, so the default maxTokens. More requests than a report-only
-  // skill: the manual and LOP checks are round trips of their own.
-  maxIterations: 16,
+  // The default maxTokens: an index and a checklist, not a long draft. More
+  // requests than a report-only skill: the manual and LOP checks are round
+  // trips of their own, then the document is drafted, rendered and fixed.
+  maxIterations: 20,
   needsNote: true,
   notePlaceholder:
     "Case note for Build evidence index (optional): the venue (Immigration Court or Asylum Office) and which court or office, the next hearing or interview date and type, any filing deadline the court has set, and any exhibits you expect that are not uploaded yet.",

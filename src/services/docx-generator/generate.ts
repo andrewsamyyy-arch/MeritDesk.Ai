@@ -4,7 +4,13 @@ import os from "node:os";
 import path from "node:path";
 import crypto from "node:crypto";
 import { pathToFileURL } from "node:url";
-import { execUntrusted, readToolOutput } from "@/services/sandbox/untrusted-exec";
+import {
+  execUntrusted,
+  makeWorkSubdir,
+  readToolOutput,
+  TOOL_OUTPUT_LIMITS,
+  writeWorkFile,
+} from "@/services/sandbox/untrusted-exec";
 
 /**
  * Runs on the worker image (Node + Python3 + LibreOffice + poppler-utils —
@@ -111,12 +117,14 @@ const LIBREOFFICE_HARDENED_REGISTRY = `<?xml version="1.0" encoding="UTF-8"?>
  * UserInstallation profile directory — concurrent jobs sharing the default
  * profile collide on lock files and can silently corrupt or hang the
  * conversion (a well-known LibreOffice headless gotcha) — seeded with the
- * hardened settings above.
+ * hardened settings above. The profile is a new directory with a name
+ * nothing in workDir has: the generator that ran there first was sandboxed,
+ * and the worker (root) never writes through anything it may have left.
  */
 export async function convertDocxToPdf(workDir: string, docxPath: string): Promise<string> {
-  const profileDir = path.join(workDir, "lo-profile");
-  await fs.mkdir(path.join(profileDir, "user"), { recursive: true });
-  await fs.writeFile(path.join(profileDir, "user", "registrymodifications.xcu"), LIBREOFFICE_HARDENED_REGISTRY, "utf-8");
+  const profileDir = await makeWorkSubdir(workDir, "lo-profile");
+  await fs.mkdir(path.join(profileDir, "user"));
+  await writeWorkFile(path.join(profileDir, "user"), "registrymodifications.xcu", LIBREOFFICE_HARDENED_REGISTRY);
   const profileUrl = pathToFileURL(profileDir).toString();
 
   try {
@@ -170,9 +178,9 @@ export async function rasterizePdfPages(workDir: string, pdfPath: string): Promi
     .map((f) => path.join(workDir, f));
 }
 
-/** A page image or document a tool wrote, read safely (see readToolOutput). */
-export async function readGeneratedFile(filePath: string): Promise<Buffer> {
-  return readToolOutput(filePath);
+/** A page image or document a tool wrote, read safely and within its size cap (see readToolOutput). */
+export async function readGeneratedFile(filePath: string, kind: "document" | "pageImage"): Promise<Buffer> {
+  return readToolOutput(filePath, { maxBytes: TOOL_OUTPUT_LIMITS[kind] });
 }
 
 export async function cleanupWorkDir(workDir: string): Promise<void> {

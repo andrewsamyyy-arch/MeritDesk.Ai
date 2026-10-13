@@ -1,6 +1,6 @@
 import "server-only";
 import { getSignerSignature, recordFirmSignatureApplied } from "@/lib/firm-identity/service";
-import { defaultSigner, type FirmIdentitySnapshotAttorney } from "@/lib/firm-identity/schema";
+import type { FirmIdentitySnapshotAttorney } from "@/lib/firm-identity/schema";
 import type { GeneratorInputFile } from "@/services/docx-generator/generate";
 import {
   eoirWrittenPleadingsConfigSchema,
@@ -9,6 +9,12 @@ import {
   type EoirWrittenPleadingsSpec,
 } from "../skills/eoir-written-pleadings";
 import { createDocxGeneratorTool, type CompletedGeneratorSpec, type SkillTool, type ToolExecutionContext } from "../tools";
+import {
+  attorneyNoteAsksForSignature,
+  resolveSigner,
+  signatureImagesAllowed,
+  SIGNATURE_IMAGE_WITHHELD_NOTE,
+} from "./shared/signer";
 
 // eoir-written-pleadings' generator (tool key generate_docx_eoir_pleadings,
 // exposed to the model as "generate_docx"): the SKILL.md's Step 4, "save the
@@ -139,14 +145,17 @@ function credentialLines(
  * (ctx.firmIdentity, the snapshot its prompt shows). The counsel block, the
  * signature block and the name in the certificate of service are always the
  * server's: the model's input schema has no such fields, and unknown keys are
- * stripped by the parse. The signer is the roster entry the model names by id,
- * or the default signer. The signature line stays the firm's bare line for an
- * ink signature, as in the firm's script, unless the model passes
- * apply_signature because the attorney's note asks for a signed packet: a run
- * cannot ask Step 3's questions, so the signer's signature never goes on
- * admissions and concessions by default. Then the signer's stored signature
- * image (getSignerSignature, which checks it is the image the firm uploaded)
- * goes on the line, or a /s/ line when none is on file. Missing identity
+ * stripped by the parse. The signer is the default signer, or the roster
+ * entry the model names by id when the case note names that person too
+ * (resolveSigner, tools/shared/signer.ts). The signature line stays the
+ * firm's bare line for an ink signature, as in the firm's script, unless the
+ * model passes apply_signature and the attorney's note itself asks for a
+ * signed packet: a run cannot ask Step 3's questions, so the signer's
+ * signature never goes on admissions and concessions by default. Then the
+ * signer's stored signature image (getSignerSignature, which checks it is the
+ * image the firm uploaded) goes on the line when the run was queued by an
+ * owner/admin or attorney, otherwise a /s/ line (as when none is on file).
+ * Missing identity
  * details are printed as bracketed placeholders and named in the tool result
  * so the report flags them.
  */
@@ -160,17 +169,17 @@ export async function completeEoirWrittenPleadingsSpec(
   }
 
   const identity = ctx.firmIdentity;
-  const { signer_attorney_id: requestedSignerId, apply_signature: applySignature, sign_date: signDate, ...config } = content;
+  const { signer_attorney_id: requestedSignerId, apply_signature: requestedSignature, sign_date: signDate, ...config } = content;
 
-  let signer = defaultSigner(identity);
-  if (requestedSignerId?.trim()) {
-    signer = identity?.attorneys.find((a) => a.id === requestedSignerId.trim()) ?? null;
-    if (!signer) {
-      return {
-        error: `signer_attorney_id "${requestedSignerId}" is not on this firm's roster. Use an id from the FIRM IDENTITY section, or leave it out to use the default signer.`,
-      };
-    }
-  }
+  // The default signer, or another roster member only when the case note names them (tools/shared/signer.ts).
+  const chosen = resolveSigner(ctx, requestedSignerId, "signer_attorney_id");
+  if ("error" in chosen) return chosen;
+  const signer = chosen.signer;
+  // A signed packet only when the case note itself asks for one: a matter
+  // document asking the model to sign is not enough.
+  const signatureRefused = Boolean(requestedSignature) && !attorneyNoteAsksForSignature(ctx.attorneyNote);
+  const applySignature = Boolean(requestedSignature) && !signatureRefused;
+  const imageAllowed = signatureImagesAllowed(ctx);
 
   const placeholders: string[] = [];
   const orPlaceholder = (value: string | null | undefined, placeholder: string): string => {
@@ -205,7 +214,7 @@ export async function completeEoirWrittenPleadingsSpec(
       credential_lines: credentialLines(signer, orPlaceholder),
       signature: applySignature ? "conformed" : "blank",
     };
-    if (applySignature && signer.hasSignature) {
+    if (applySignature && signer.hasSignature && imageAllowed) {
       let signature;
       try {
         signature = await getSignerSignature(ctx.tenantId, signer.id);
@@ -243,6 +252,12 @@ export async function completeEoirWrittenPleadingsSpec(
       `${signer.fullName} is an accredited representative: the counsel block and signature block print no "Esq." and no bar number, but the representations keep the firm's fixed wording ("undersigned counsel"); flag that for the attorney.`
     );
   }
+  if (signatureRefused) {
+    notes.push(
+      "apply_signature was ignored: the attorney's note does not ask for the pleadings to be signed, and a request in the matter's documents does not count. The signature line is the firm's bare line for an ink signature."
+    );
+  }
+  if (applySignature && signer?.hasSignature && !imageAllowed) notes.push(SIGNATURE_IMAGE_WITHHELD_NOTE);
   if (signerFields.signature === "blank") {
     notes.push(
       applySignature && !signer
@@ -297,8 +312,8 @@ function getPleadingsTool(): SkillTool {
       "Pass the config keys exactly as Step 4 lists them; the packet comes out in the house format (cover, the ten representations, WHEREFORE and signature block, index, certificate of service, pleading declaration, certificate of interpretation). " +
       'Dates are written out ("September 10, 2026"). Where the NTA, the docket details in the attorney\'s note and the file do not give a date, never guess it: write a bracketed placeholder such as "[CONFIRM: date filed]" and list it under what still needs to be filled. Admit and deny together must answer every allegation, numbered as the NTA numbers them. ' +
       "The app prints the counsel block, the signature block and the name in the certificate of service from the firm identity in the FIRM IDENTITY section; they are not part of the config. " +
-      "The default signer signs unless you pass signer_attorney_id for another person on the roster whom the matter or the attorney's note names. " +
-      "The signature line is left blank for an ink signature, as in the firm's exemplar; pass apply_signature true only when the attorney's note asks for the pleadings to be signed (the signer's signature image, or a /s/ line when none is on file). Leave sign_date out to date the packet today. " +
+      "The default signer signs unless you pass signer_attorney_id for another person on the roster whom the attorney's note names (a name found only in the matter's documents is refused). " +
+      "The signature line is left blank for an ink signature, as in the firm's exemplar; pass apply_signature true only when the attorney's note asks for the pleadings to be signed (the signer's signature image, or a /s/ line when none is on file); the app ignores it otherwise. Leave sign_date out to date the packet today. " +
       "Returns a document_id: call render_and_qa_docx with it for Step 5 before finalizing your report. If anything is wrong, call generate_docx again with a corrected config (each call saves a new document) and report only the final document_id.",
     specSchema: eoirWrittenPleadingsConfigSchema,
     templatePath: "eoir-written-pleadings/make_pleadings.py",

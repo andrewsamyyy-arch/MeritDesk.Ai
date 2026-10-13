@@ -2,36 +2,17 @@ import "server-only";
 import { auth } from "@clerk/nextjs/server";
 import { and, eq } from "drizzle-orm";
 import { withServiceContext } from "@/db/client";
-import { tenants, memberships, type membershipRoleEnum } from "@/db/schema";
+import { tenants, memberships } from "@/db/schema";
+import { mapClerkRole, type MembershipRole } from "@/lib/roles";
+
+export {
+  EDITOR_ROLES,
+  FIRM_IDENTITY_EDIT_ROLES,
+  PROFILE_CONFIRM_ROLES,
+  type MembershipRole,
+} from "@/lib/roles";
 
 export class NoActiveTenantError extends Error {}
-
-export type MembershipRole = (typeof membershipRoleEnum.enumValues)[number];
-
-/**
- * Roles that may change a firm's data: create matters, clients and parties,
- * upload and rescan documents, queue and retry skill runs (which spend API
- * budget and write generated documents onto matters), and draft the
- * practice profile. read_only, which the Clerk webhook also assigns to any
- * unrecognized Clerk role (including the default org:member), may only
- * read: open pages and download documents.
- */
-export const EDITOR_ROLES: readonly MembershipRole[] = ["owner_admin", "attorney", "paralegal"];
-
-/**
- * Roles that may confirm a practice profile version. The confirmed profile
- * becomes part of the system prompt of every later skill run for the firm,
- * so this is limited to the firm's lawyers and administrators.
- */
-export const PROFILE_CONFIRM_ROLES: readonly MembershipRole[] = ["owner_admin", "attorney"];
-
-/**
- * Roles that may edit the firm identity: letterhead details, the attorney
- * roster and its signature images (and see a signature's preview). What is
- * stored there goes onto every document the app generates for the firm, under
- * an attorney's name and signature, so it is limited like profile confirmation.
- */
-export const FIRM_IDENTITY_EDIT_ROLES: readonly MembershipRole[] = ["owner_admin", "attorney"];
 
 /** Thrown by requireRole; its message is safe to show to the user. */
 export class ForbiddenRoleError extends Error {
@@ -76,9 +57,16 @@ export function requireRole(
  * identity Postgres RLS doesn't know about yet) — every subsequent data
  * query must use withTenantContext(tenant.id, ...), never this helper's
  * service context.
+ *
+ * The role every requireRole decision uses is the one in the user's Clerk
+ * session (orgRole), not memberships.role: Clerk is the source of truth, and
+ * the stored copy is written by the org-sync webhook, whose deliveries can
+ * fail, be retried hours later or arrive out of order, so a stored role can
+ * be stale (an old promotion landing after a demotion). The membership row
+ * must still exist: it is how the app knows the user belongs to the tenant.
  */
 export async function getCurrentTenant() {
-  const { userId, orgId } = await auth();
+  const { userId, orgId, orgRole } = await auth();
   if (!userId) {
     throw new Error("Not signed in");
   }
@@ -97,7 +85,7 @@ export async function getCurrentTenant() {
     );
   }
 
-  const membership = await withServiceContext(async (tx) => {
+  const membershipRow = await withServiceContext(async (tx) => {
     const rows = await tx
       .select()
       .from(memberships)
@@ -106,9 +94,10 @@ export async function getCurrentTenant() {
     return rows[0] ?? null;
   });
 
-  if (!membership) {
+  if (!membershipRow) {
     throw new Error(`User ${userId} has no membership row for tenant ${tenant.id}`);
   }
 
+  const membership = { ...membershipRow, role: mapClerkRole(orgRole) };
   return { tenant, membership, userId };
 }

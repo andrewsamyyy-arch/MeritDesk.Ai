@@ -119,8 +119,23 @@ export const vawaPacketReview = defineSkill({
   kind: "review",
   description: "Reviews a VAWA self-petition packet (I-360, I-485, I-765) before filing.",
   outputSchema: vawaPacketReviewOutputSchema,
-  extractEscalationFlags: (output) => output.escalationFlags,
+  // As vawa-packet-build extracts the same report from its QA gate: item 2's
+  // SAFETY, CONFLICT and 1367 flags first (Section 3 Step 1: "Put this
+  // first"), a DO NOT FILE verdict, then item 12's escalation list.
+  extractEscalationFlags: (output) => {
+    const flags = output.safetyConflictAndConfidentialityFlags.map((f) => `${f.type} FLAG: ${f.detail}`);
+    const verdict = output.verdictAndDefectCounts;
+    if (verdict.verdict === "DO_NOT_FILE") flags.push(`Verdict DO NOT FILE (${verdict.blockerCount} blocker(s))`);
+    flags.push(...output.escalationFlags);
+    return [...new Set(flags.map((flag) => flag.trim()).filter(Boolean))];
+  },
   // fetch_uscis_page covers the Visa Bulletin check for the LPR-abuser posture.
   tools: ["fetch_uscis_page"],
+  // The verdict and the safety screen turn on what the packet may not show:
+  // when the attorney means to file (derivatives' ages, the Visa Bulletin
+  // posture) and whether the client is in danger now.
+  needsNote: true,
+  notePlaceholder:
+    "Case note for Run VAWA packet review (optional): the intended filing date, any current safety concern (where the client lives now, whether the abuser may learn of the filing, a safe mailing address), and facts from client meetings that are not in the uploaded packet.",
   applicableCaseTypes: ["vawa"],
 });

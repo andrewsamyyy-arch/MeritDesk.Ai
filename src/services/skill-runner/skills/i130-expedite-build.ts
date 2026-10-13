@@ -28,7 +28,7 @@ export const i130ExpediteLetterContentSchema = z.object({
     .string()
     .optional()
     .describe(
-      "id of the roster entry (FIRM IDENTITY section) who signs, when the matter or the attorney's note names someone other than the default signer; omit to use the default signer"
+      "id of the roster entry (FIRM IDENTITY section) who signs, when the attorney's note names someone other than the default signer (never on the strength of the matter's documents alone); omit to use the default signer"
     ),
   wet_signature: z
     .boolean()
@@ -142,7 +142,15 @@ export const i130ExpediteBuild = defineSkill({
     "Builds an I-130 expedite request letter with the exhibit index, gap list and filing checklist.",
   outputSchema: i130ExpediteBuildOutputSchema,
   extractEscalationFlags: (output) => output.qaReport.blocking,
+  // fetch_uscis_page: SECTION 3's live checks on uscis.gov, the I-130's
+  // current posted processing time among them, which USCIS posts on
+  // egov.uscis.gov (on the tool's allow list). That page is built by
+  // script, so its fetched text may not carry the times; the check then
+  // comes back unconfirmed in the verification log item.
   tools: ["fetch_uscis_page", "generate_docx_i130", "render_and_qa_docx"],
+  // A drafting skill (docs/ADDING_A_SKILL.md 2.5): the live checks, then
+  // draft, render, fix, render and submit.
+  maxIterations: 16,
   needsNote: true,
   notePlaceholder:
     "Case note for I-130 expedite build (optional): the I-797C receipt details, what's urgent, and in your own words why. Everything else comes from uploaded documents.",

@@ -12,10 +12,26 @@ function requireEnv(name: string): string {
 let cachedClient: S3Client | null = null;
 function s3Client(): S3Client {
   if (!cachedClient) {
-    cachedClient = new S3Client({ region: requireEnv("AWS_REGION") });
+    cachedClient = new S3Client({
+      region: requireEnv("AWS_REGION"),
+      // The SDK's default (WHEN_SUPPORTED) adds a CRC32 checksum to every
+      // PutObject. A presigned PUT has no body when it is signed, so the URL
+      // would carry the checksum of an empty body and S3 would reject the
+      // browser's upload as not matching it. Checksums only where S3 requires one.
+      requestChecksumCalculation: "WHEN_REQUIRED",
+    });
   }
   return cachedClient;
 }
+
+/**
+ * Every object the app writes is encrypted with SSE-KMS. The bucket's
+ * default encryption (README "AWS") covers a write that leaves it out, and
+ * the bucket policy there can refuse one; the app asks for it on every write
+ * anyway, and a presigned PUT carries it as a signed header the browser must
+ * send (see getUploadUrl).
+ */
+const SERVER_SIDE_ENCRYPTION = "aws:kms" as const;
 
 export function documentsBucket(): string {
   return requireEnv("S3_DOCUMENTS_BUCKET");
@@ -32,6 +48,11 @@ export function documentsBucket(): string {
  * are never trusted after the malware scan: the scan records the S3 object
  * version it read (documents.s3_version_id, which needs bucket versioning)
  * and every later read passes that version.
+ *
+ * The presigner signs x-amz-server-side-encryption as a header (S3 does not
+ * take it from the query string), so the browser's PUT must send exactly the
+ * returned `headers`, and the bucket's CORS rule must allow them (README
+ * "AWS"). Content-Type is not signed; it is sent so S3 stores the type.
  */
 export async function getUploadUrl(params: {
   tenantId: string;
@@ -39,17 +60,21 @@ export async function getUploadUrl(params: {
   documentId: string;
   fileName: string;
   contentType: string;
-}): Promise<{ url: string; key: string; bucket: string }> {
+}): Promise<{ url: string; headers: Record<string, string>; key: string; bucket: string }> {
   const bucket = documentsBucket();
   const key = `tenants/${params.tenantId}/matters/${params.matterId}/documents/${params.documentId}/${params.fileName}`;
   const command = new PutObjectCommand({
     Bucket: bucket,
     Key: key,
     ContentType: params.contentType,
-    ServerSideEncryption: "aws:kms",
+    ServerSideEncryption: SERVER_SIDE_ENCRYPTION,
   });
   const url = await getSignedUrl(s3Client(), command, { expiresIn: 300 });
-  return { url, key, bucket };
+  const headers = {
+    "Content-Type": params.contentType,
+    "x-amz-server-side-encryption": SERVER_SIDE_ENCRYPTION,
+  };
+  return { url, headers, key, bucket };
 }
 
 /** Thrown by getObjectBytes for an object over the caller's size cap. */
@@ -159,7 +184,7 @@ export async function putFirmSignature(params: {
       Key: key,
       Body: params.body,
       ContentType: params.mediaType,
-      ServerSideEncryption: "aws:kms",
+      ServerSideEncryption: SERVER_SIDE_ENCRYPTION,
     })
   );
   return { key, bucket, versionId: pinnableVersionId(res.VersionId) };
@@ -212,7 +237,7 @@ export async function putGeneratedDocument(params: {
       Key: key,
       Body: params.body,
       ContentType: params.contentType,
-      ServerSideEncryption: "aws:kms",
+      ServerSideEncryption: SERVER_SIDE_ENCRYPTION,
     })
   );
   return { key, bucket, versionId: pinnableVersionId(res.VersionId) };

@@ -1,5 +1,6 @@
 import "server-only";
 import { PgBoss, type Queue } from "pg-boss";
+import { describeErrorForLog } from "@/lib/errors/safe-error";
 import { SKILL_RUN_QUEUE } from "./skill-run-job";
 import { DOCUMENT_INGEST_QUEUE } from "./document-ingest-job";
 import { STUCK_RUN_SWEEP_QUEUE, STUCK_RUN_SWEEP_QUEUE_OPTIONS } from "./stuck-run-sweep-job";
@@ -17,7 +18,7 @@ const QUEUES: Queue[] = [
 // pg-boss needs a plain Postgres-wire connection for its own schema/migrations
 // and internal maintenance queries; Neon's *pooled* (PgBouncer transaction-mode)
 // connection string used for DATABASE_URL is not safe for that, so this reads a
-// separate, unpooled connection string. See README "pg-boss / QUEUE_DATABASE_URL".
+// separate, unpooled connection string. See README "Database roles".
 if (!process.env.QUEUE_DATABASE_URL) {
   throw new Error(
     "QUEUE_DATABASE_URL is not set. Copy .env.example to .env.local and fill it in with Neon's direct " +
@@ -48,7 +49,7 @@ export async function getBoss(): Promise<PgBoss> {
 
 async function startBoss(): Promise<PgBoss> {
   const boss = new PgBoss({ connectionString: process.env.QUEUE_DATABASE_URL });
-  boss.on("error", (err: Error) => console.error("pg-boss error:", err));
+  boss.on("error", (err: Error) => console.error(`pg-boss error: ${describeErrorForLog(err)}`));
   try {
     await boss.start();
     for (const { name, ...options } of QUEUES) {
@@ -59,7 +60,7 @@ async function startBoss(): Promise<PgBoss> {
     // Stop whatever did start (maintenance timers, its connection pool)
     // instead of leaking it; pg-boss supports stop() after a failed start().
     await boss.stop({ graceful: false }).catch((stopErr: unknown) =>
-      console.error("pg-boss: could not stop an instance whose startup failed:", stopErr)
+      console.error(`pg-boss: could not stop an instance whose startup failed: ${describeErrorForLog(stopErr)}`)
     );
     throw err;
   }

@@ -49,5 +49,10 @@ export const claimEvaluation = defineSkill({
   outputSchema: claimEvaluationOutputSchema,
   extractEscalationFlags: (output) => output.barsAndEscalationFlags.map((f) => f.flag),
   tools: [],
+  // "Before anything": "Confirm which relief is being evaluated." The claim
+  // is often first read from an intake that is not uploaded.
+  needsNote: true,
+  notePlaceholder:
+    "Case note for Run claim evaluation (optional): which relief to evaluate (asylum, withholding, CAT, or all three), key dates not on the matter (entry, NTA), and the intake notes or interview facts, pasted here if they are not uploaded.",
   applicableCaseTypes: ["asylum_affirmative", "asylum_defensive", "withholding_cat"],
 });

@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { defineSkill } from "./types";
+import { LEGAL_AUTHORITY_FETCH_DOMAINS } from "../fetch-domains";
 
 // Shared shapes. The ratings and severity tiers are the SKILL.md's own labels
 // (Section 4 Step 1, and vawa-packet-review's Section 3 tiers).
@@ -651,7 +652,10 @@ export const vawaPacketBuild = defineSkill({
   // authority before relying on it (statute subclauses, the eCFR, the Federal
   // Register, the Foreign Affairs Manual), and Section 2 asks whether any
   // litigation has set aside PA-2025-33; none of that is on fetch_uscis_page's
-  // three hosts. The SKILL.md does not restrict those sources, so no domain list.
+  // three hosts. The SKILL.md does not restrict those sources, so search
+  // stays open; web_fetch opens the legal-authority hosts in fetch-domains.ts
+  // only (the eCFR, govinfo, the Federal Register, fam.state.gov and the
+  // courts among them), since the run reads the client's whole file.
   // Fetched pages are capped below the 30000-token default and to five per
   // turn: this run also carries the matter's documents (the blank forms
   // among them), three field listings, rendered pages and two QA skill
@@ -659,7 +663,10 @@ export const vawaPacketBuild = defineSkill({
   // 10000, because a statute or regulation page here has to reach the cited
   // subparagraph (Section 3.4: "Retrieve the exact subclause"), not just a
   // caption.
-  serverTools: ["web_search", { name: "web_fetch", maxUses: 5, maxContentTokens: 20_000 }],
+  serverTools: [
+    "web_search",
+    { name: "web_fetch", maxUses: 5, maxContentTokens: 20_000, allowedDomains: LEGAL_AUTHORITY_FETCH_DOMAINS },
+  ],
   // A six-to-ten page declaration, the cover letter and memo each go to
   // generate_document in one turn, and a form fill can carry hundreds of values.
   maxTokens: 128_000,

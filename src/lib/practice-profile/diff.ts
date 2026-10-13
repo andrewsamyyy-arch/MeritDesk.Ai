@@ -9,9 +9,11 @@ export type ProfileDiffEntry = {
  * show "current -> proposed" before a version is confirmed (mirrors the
  * `customize` skill's show-current-then-proposed workflow) and stored as
  * PracticeProfileVersion.diffFromPrevious for the audit trail. Arrays are
- * compared as whole values rather than diffed element-by-element — for a
+ * compared as whole values rather than diffed element-by-element: for a
  * profile this size, seeing "risk posture table changed" is more useful
- * than a line-level array diff, and it keeps this dependency-free.
+ * than a line-level array diff, and it keeps this dependency-free. Callers
+ * pass both sides through readPracticeProfile / normalizePracticeProfile
+ * first, so a legacy "[PLACEHOLDER]" and an unset field compare equal.
  */
 export function diffPracticeProfiles(
   before: Record<string, unknown>,
@@ -50,4 +52,13 @@ export function diffPracticeProfiles(
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+/** One side of a diff entry for display: "not set" for an unanswered field, quoted text, or compact JSON. */
+export function formatProfileDiffValue(value: unknown): string {
+  if (value === undefined || value === null || value === "") return "not set";
+  if (typeof value === "string") return `"${value}"`;
+  if (Array.isArray(value) && value.length === 0) return "none";
+  if (Array.isArray(value) && value.every((v) => typeof v === "string")) return value.join(", ");
+  return JSON.stringify(value);
 }

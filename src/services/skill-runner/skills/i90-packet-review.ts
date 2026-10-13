@@ -313,9 +313,9 @@ export const i90PacketReview = defineSkill({
   // and the text it returns has no links to follow. So web_search finds those
   // documents and web_fetch reads them, PDFs included, both limited to
   // uscis.gov, the only source the SKILL.md names (subdomains included).
-  // Processing times are on egov.uscis.gov, a script-driven page that may
-  // not be readable by either tool, so that check can come back
-  // [ATTORNEY: VERIFY] on any run.
+  // Processing times are on egov.uscis.gov, which fetch_uscis_page reaches,
+  // but the page is built by script, so its fetched text may not carry the
+  // times, and that check can come back [ATTORNEY: VERIFY] on any run.
   tools: ["fetch_uscis_page"],
   serverTools: [
     { name: "web_search", allowedDomains: ["uscis.gov"] },

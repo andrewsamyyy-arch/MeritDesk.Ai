@@ -4,15 +4,31 @@ import { getBoss } from "./services/queue/boss";
 import {
   SKILL_RUN_QUEUE,
   SKILL_RUN_HEARTBEAT_REFRESH_SECONDS,
+  SKILL_RUN_CONCURRENCY,
+  SKILL_RUN_TENANT_CONCURRENCY_ENV,
   type SkillRunJobData,
 } from "./services/queue/skill-run-job";
-import { DOCUMENT_INGEST_QUEUE, type DocumentIngestJobData } from "./services/queue/document-ingest-job";
+import {
+  DOCUMENT_INGEST_QUEUE,
+  DOCUMENT_INGEST_CONCURRENCY,
+  DOCUMENT_INGEST_TENANT_CONCURRENCY_ENV,
+  type DocumentIngestJobData,
+} from "./services/queue/document-ingest-job";
 import { STUCK_RUN_SWEEP_CRON, STUCK_RUN_SWEEP_QUEUE } from "./services/queue/stuck-run-sweep-job";
+import { registerMonitoringJobs } from "./services/queue/monitoring-worker";
+import {
+  libreOfficeSlots,
+  malwareScanSlots,
+  readConcurrencySetting,
+  readPerTenantLimit,
+} from "./services/queue/concurrency";
 import { processSkillRun } from "./services/skill-runner/run";
 import { sweepStuckSkillRuns } from "./services/skill-runner/stuck-runs";
 import { processDocumentIngest, logIngestToolAvailability } from "./services/ingest/ingest";
 import { failUnfinishedSkillRun } from "./lib/skill-runs/service";
 import { SYSTEM_ACTORS } from "./lib/audit/service";
+import { assertDatabaseRoleEnforcesRls } from "./db/client";
+import { describeErrorForLog, safeErrorMessage } from "./lib/errors/safe-error";
 
 // On SIGTERM/SIGINT the worker stops taking jobs and waits this long for
 // the ones in progress before giving up on them. It must stay below
@@ -27,9 +43,12 @@ const SHUTDOWN_INTERRUPTED_MESSAGE =
   "This run was interrupted: the background worker shut down (a deploy or restart) before the run finished. " +
   "No report was saved. Use Retry to run it again.";
 
-// Skill runs this process is working on (skillRunId -> tenantId). Whatever
-// is still here when a shutdown gives up waiting is marked failed.
+// Jobs this process is working on, across all its slots. Skill runs
+// (skillRunId -> tenantId): whatever is still here when a shutdown gives up
+// waiting is marked failed. Upload jobs (pg-boss job ids) only for the logs:
+// pg-boss puts those back on the queue itself.
 const inFlightSkillRuns = new Map<string, string>();
+const inFlightIngestJobs = new Set<string>();
 
 function shutdownGraceSeconds(): number {
   const raw = process.env.WORKER_SHUTDOWN_GRACE_SECONDS;
@@ -46,38 +65,105 @@ function shutdownGraceSeconds(): number {
 }
 
 async function main() {
+  // Refuse to take jobs as a database role row-level security does not
+  // apply to (src/db/client.ts); the error says how to fix the role.
+  await assertDatabaseRoleEnforcesRls();
+  console.log("[worker] database role: subject to row-level security");
   await logIngestToolAvailability();
   const boss = await getBoss();
 
-  // Skill-run jobs are sent with a heartbeat (enqueueSkillRun); pg-boss
-  // refreshes it from this process every SKILL_RUN_HEARTBEAT_REFRESH_SECONDS
-  // while the handler runs, so a dead worker's job is failed within minutes.
+  // Slot counts (README "Worker concurrency"; fly.worker.toml sets them and
+  // sizes the VM for them).
+  const skillRunSlots = readConcurrencySetting(SKILL_RUN_CONCURRENCY);
+  const skillRunTenantSlots = readPerTenantLimit(SKILL_RUN_TENANT_CONCURRENCY_ENV, skillRunSlots);
+  const ingestSlots = readConcurrencySetting(DOCUMENT_INGEST_CONCURRENCY);
+  const ingestTenantSlots = readPerTenantLimit(DOCUMENT_INGEST_TENANT_CONCURRENCY_ENV, ingestSlots);
+  console.log(
+    `[worker] concurrency: ${skillRunSlots} skill run(s) at once, at most ${skillRunTenantSlots} per tenant; ` +
+      `${ingestSlots} upload job(s) at once, at most ${ingestTenantSlots} per tenant; ` +
+      `${libreOfficeSlots().limit} LibreOffice conversion(s) and ${malwareScanSlots().limit} ClamAV scan(s) at once`
+  );
+
+  // Skill runs, up to skillRunSlots at once: pg-boss starts that many
+  // pollers on the queue (localConcurrency), each working one job at a
+  // time. localGroupConcurrency is the per-tenant guard: jobs are grouped by
+  // tenant when sent (enqueueSkillRun), and a tenant with
+  // skillRunTenantSlots runs in progress here is skipped by the next fetch
+  // (a job fetched in the same instant is put straight back), so its other
+  // runs stay queued, in order, while other tenants' runs start. It is
+  // counted in this process, so it is exact; the database-tracked
+  // groupConcurrency can be overshot by pollers fetching at the same moment,
+  // and pg-boss takes one or the other, not both.
+  //
+  // Each job is sent with a heartbeat (enqueueSkillRun). pg-boss refreshes
+  // every job in progress on its own timer, every
+  // SKILL_RUN_HEARTBEAT_REFRESH_SECONDS, so a dead worker's jobs are all
+  // failed within minutes, however many there were.
   await boss.work<SkillRunJobData>(
     SKILL_RUN_QUEUE,
-    { heartbeatRefreshSeconds: SKILL_RUN_HEARTBEAT_REFRESH_SECONDS },
+    {
+      localConcurrency: skillRunSlots,
+      localGroupConcurrency: skillRunTenantSlots,
+      heartbeatRefreshSeconds: SKILL_RUN_HEARTBEAT_REFRESH_SECONDS,
+    },
     async ([job]: Job<SkillRunJobData>[]) => {
-      console.log(`[worker] processing SkillRun ${job.data.skillRunId} (tenant ${job.data.tenantId})`);
-      inFlightSkillRuns.set(job.data.skillRunId, job.data.tenantId);
-      try {
-        await processSkillRun(job.data.skillRunId, job.data.tenantId);
-      } finally {
-        inFlightSkillRuns.delete(job.data.skillRunId);
+      const { skillRunId, tenantId } = job.data;
+      if (!job.groupId) {
+        console.warn(
+          `[worker] SkillRun ${skillRunId} was queued without a tenant group, so the per-tenant limit does not apply to it`
+        );
       }
-      console.log(`[worker] finished SkillRun ${job.data.skillRunId}`);
+      inFlightSkillRuns.set(skillRunId, tenantId);
+      console.log(
+        `[worker] processing SkillRun ${skillRunId} (tenant ${tenantId}; ` +
+          `${inFlightSkillRuns.size} of ${skillRunSlots} skill-run slots in use)`
+      );
+      try {
+        await processSkillRun(skillRunId, tenantId);
+      } catch (err) {
+        // pg-boss stores the thrown error as the job's output (no RLS, kept
+        // for days): hand it a message with no query values or tool input.
+        console.error(`[worker] SkillRun ${skillRunId} failed: ${describeErrorForLog(err)}`);
+        throw new Error(safeErrorMessage(err));
+      } finally {
+        inFlightSkillRuns.delete(skillRunId);
+      }
+      console.log(`[worker] finished SkillRun ${skillRunId}`);
     }
   );
 
   // Malware scan + text extraction for each upload (src/services/ingest/ingest.ts).
-  // Its own queue, so a long skill run never holds up scanning new uploads.
-  await boss.work<DocumentIngestJobData>(DOCUMENT_INGEST_QUEUE, async ([job]: Job<DocumentIngestJobData>[]) => {
-    console.log(`[worker] ingesting document ${job.data.documentId} (tenant ${job.data.tenantId})`);
-    await processDocumentIngest(job.data.documentId, job.data.tenantId);
-    console.log(`[worker] finished ingesting document ${job.data.documentId}`);
-  });
+  // Its own queue and its own slots, so long skill runs never hold up
+  // scanning new uploads; the per-tenant guard works as for skill runs.
+  await boss.work<DocumentIngestJobData>(
+    DOCUMENT_INGEST_QUEUE,
+    { localConcurrency: ingestSlots, localGroupConcurrency: ingestTenantSlots },
+    async ([job]: Job<DocumentIngestJobData>[]) => {
+      const { documentId, tenantId } = job.data;
+      inFlightIngestJobs.add(job.id);
+      console.log(
+        `[worker] ingesting document ${documentId} (tenant ${tenantId}; ` +
+          `${inFlightIngestJobs.size} of ${ingestSlots} upload slots in use)`
+      );
+      try {
+        await processDocumentIngest(documentId, tenantId);
+      } catch (err) {
+        // pg-boss stores the thrown error as the job's output (no RLS, kept
+        // for days): hand it a message with no query values or object keys.
+        console.error(`[worker] ingesting document ${documentId} failed: ${describeErrorForLog(err)}`);
+        throw new Error(safeErrorMessage(err));
+      } finally {
+        inFlightIngestJobs.delete(job.id);
+      }
+      console.log(`[worker] finished ingesting document ${documentId}`);
+    }
+  );
 
   // Every 5 minutes: fail skill runs a dead worker left "running", and
   // "queued" runs no job will ever start (src/services/skill-runner/stuck-runs.ts).
-  // schedule() is an upsert, so every worker start re-registers the same schedule.
+  // Its own queue and poller, so it runs on schedule even while every
+  // skill-run slot is busy. schedule() is an upsert, so every worker start
+  // re-registers the same schedule.
   await boss.work(STUCK_RUN_SWEEP_QUEUE, async () => {
     const result = await sweepStuckSkillRuns();
     for (const run of result.failed) {
@@ -88,6 +174,15 @@ async function main() {
     }
   });
   await boss.schedule(STUCK_RUN_SWEEP_QUEUE, STUCK_RUN_SWEEP_CRON);
+
+  // The weekly legal-update check (src/services/monitoring/,
+  // src/services/queue/monitoring-worker.ts): creates its own queue (one
+  // check at a time), works it with its own single poller, registers the
+  // Monday schedule and logs its own "listening on" line. Its queue is not
+  // in QUEUES in boss.ts: monitoring-jobs.ts imports getBoss from boss.ts,
+  // so the reverse import would be a cycle. boss.stop() in shutdown() stops
+  // its worker along with these.
+  await registerMonitoringJobs(boss);
 
   installShutdownHandlers(boss);
   console.log(
@@ -101,10 +196,11 @@ async function main() {
  * Fly's own default is SIGINT) when it stops the machine for a deploy or
  * restart, and kills the process kill_timeout later. Ctrl+C sends SIGINT.
  *
- * 1. boss.stop: every worker stops fetching, in-flight handlers get up to
- *    the grace period to finish, then pg-boss fails the jobs still active
- *    (upload scans have retries left and are picked up again by the next
- *    worker; skill-run jobs have none) and closes its connections.
+ * 1. boss.stop: every poller of every queue stops fetching, the jobs in
+ *    progress in all slots get up to the grace period to finish, then
+ *    pg-boss fails the jobs still active (upload scans have retries left
+ *    and are picked up again by the next worker; skill-run jobs have none)
+ *    and closes its connections.
  * 2. Skill runs still in progress are marked failed with a message saying
  *    to use Retry, instead of sitting "running" until the stuck-run sweep
  *    notices. Runs that finished meanwhile are left alone.
@@ -124,7 +220,7 @@ function installShutdownHandlers(boss: PgBoss) {
     shutdown(boss, signal).then(
       () => process.exit(0),
       (err) => {
-        console.error("[worker] shutdown failed:", err);
+        console.error(`[worker] shutdown failed: ${describeErrorForLog(err)}`);
         process.exit(1);
       }
     );
@@ -137,12 +233,12 @@ async function shutdown(boss: PgBoss, signal: NodeJS.Signals): Promise<void> {
   const graceSeconds = shutdownGraceSeconds();
   console.log(
     `[worker] ${signal} received: taking no new jobs; waiting up to ${graceSeconds}s for jobs in progress ` +
-      `(${inFlightSkillRuns.size} skill run(s))`
+      `(${inFlightSkillRuns.size} skill run(s), ${inFlightIngestJobs.size} upload job(s))`
   );
   try {
     await boss.stop({ graceful: true, timeout: graceSeconds * 1000 });
   } catch (err) {
-    console.error("[worker] pg-boss did not stop cleanly:", err);
+    console.error(`[worker] pg-boss did not stop cleanly: ${describeErrorForLog(err)}`);
   }
   await markInterruptedSkillRuns();
   console.log("[worker] shutdown complete");
@@ -163,13 +259,13 @@ async function markInterruptedSkillRuns(): Promise<void> {
         if (changed) console.warn(`[worker] marked SkillRun ${skillRunId} failed: interrupted by shutdown`);
       } catch (err) {
         // The stuck-run sweep fails it later (its job's heartbeat stops).
-        console.error(`[worker] could not mark SkillRun ${skillRunId} failed during shutdown:`, err);
+        console.error(`[worker] could not mark SkillRun ${skillRunId} failed during shutdown: ${describeErrorForLog(err)}`);
       }
     })
   );
 }
 
 main().catch((err) => {
-  console.error("[worker] fatal error:", err);
+  console.error(`[worker] fatal error: ${describeErrorForLog(err)}`);
   process.exit(1);
 });

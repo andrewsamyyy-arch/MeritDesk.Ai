@@ -99,7 +99,7 @@ export const asylumFeeProofPacketContentSchema = z.object({
     .string()
     .optional()
     .describe(
-      "id of the roster entry (FIRM IDENTITY section) who signs and serves, when the matter or the attorney's note names someone other than the default signer; omit to use the default signer"
+      "id of the roster entry (FIRM IDENTITY section) who signs and serves, when the attorney's note names someone other than the default signer (never on the strength of the matter's documents alone); omit to use the default signer"
     ),
   wet_signature: z
     .boolean()

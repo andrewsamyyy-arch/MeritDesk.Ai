@@ -2,6 +2,7 @@ import "server-only";
 import crypto from "node:crypto";
 import { and, desc, eq, sql } from "drizzle-orm";
 import { withTenantContext, type db } from "@/db/client";
+import { describeErrorForLog } from "@/lib/errors/safe-error";
 import { documents, documentTypeEnum, matters } from "@/db/schema";
 import { getUploadUrl, getDownloadUrl, putGeneratedDocument, DOWNLOAD_URL_EXPIRES_SECONDS } from "@/lib/s3";
 import { AUDIT_ACTIONS, recordAuditEvent } from "@/lib/audit/service";
@@ -46,7 +47,8 @@ export async function listDocuments(tenantId: string, matterId: string) {
 
 /**
  * Step 1 of upload: create the Document row (status: malware scan pending)
- * and hand back a presigned PUT URL. The row exists before the bytes do so
+ * and hand back a presigned PUT URL with the headers the PUT must send
+ * (getUploadUrl). The row exists before the bytes do so
  * every document is always traceable in the audit trail even if the
  * browser upload never completes (a document.upload_initiated audit row is
  * written in the same transaction). Step 2 is requestDocumentIngest, which
@@ -87,7 +89,7 @@ export async function initiateDocumentUpload(params: {
       })
       .returning();
 
-    const { url, key, bucket } = await getUploadUrl({
+    const { url, headers, key, bucket } = await getUploadUrl({
       tenantId: params.tenantId,
       matterId: params.matterId,
       documentId: row.id,
@@ -117,7 +119,7 @@ export async function initiateDocumentUpload(params: {
       },
     });
 
-    return { document: updated, uploadUrl: url };
+    return { document: updated, uploadUrl: url, uploadHeaders: headers };
   });
 }
 
@@ -132,6 +134,10 @@ async function enqueueDocumentIngest(tenantId: string, documentId: string) {
     retryDelay: 30,
     retryBackoff: true,
     expireInSeconds: 900,
+    // The tenant is the job's pg-boss group: the worker caps each tenant's
+    // upload jobs in progress (DOCUMENT_INGEST_TENANT_CONCURRENCY_ENV in
+    // src/services/queue/document-ingest-job.ts).
+    group: { id: tenantId },
   });
 }
 
@@ -240,7 +246,7 @@ export async function createGeneratedDocument(params: {
     await enqueueDocumentIngest(params.tenantId, row.id);
   } catch (err) {
     // The document itself is stored and downloadable; only its extracted text will be missing.
-    console.error(`createGeneratedDocument: could not queue text extraction for ${row.id}:`, err);
+    console.error(`createGeneratedDocument: could not queue text extraction for ${row.id}: ${describeErrorForLog(err)}`);
   }
   return row;
 }

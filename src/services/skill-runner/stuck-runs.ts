@@ -2,6 +2,7 @@ import "server-only";
 import type { JobWithMetadata } from "pg-boss";
 import { and, asc, eq, or, sql } from "drizzle-orm";
 import { withServiceContext } from "@/db/client";
+import { describeErrorForLog } from "@/lib/errors/safe-error";
 import { skillRuns } from "@/db/schema";
 import { SYSTEM_ACTORS } from "@/lib/audit/service";
 import { failUnfinishedSkillRun, type SkillRunFailureReason } from "@/lib/skill-runs/service";
@@ -86,7 +87,7 @@ export async function sweepStuckSkillRuns(): Promise<StuckRunSweepResult> {
       );
     } catch (err) {
       // The queue could not be read: never treat that as "no job".
-      console.error(`[stuck-runs] could not look up the queue job for SkillRun ${candidate.id}; leaving it:`, err);
+      console.error(`[stuck-runs] could not look up the queue job for SkillRun ${candidate.id}; leaving it: ${describeErrorForLog(err)}`);
       result.skipped += 1;
       continue;
     }
@@ -105,7 +106,7 @@ export async function sweepStuckSkillRuns(): Promise<StuckRunSweepResult> {
         result.failed.push({ skillRunId: candidate.id, tenantId: candidate.tenantId, reason: verdict.reason });
       }
     } catch (err) {
-      console.error(`[stuck-runs] could not mark SkillRun ${candidate.id} failed; trying again next sweep:`, err);
+      console.error(`[stuck-runs] could not mark SkillRun ${candidate.id} failed; trying again next sweep: ${describeErrorForLog(err)}`);
       result.skipped += 1;
     }
   }

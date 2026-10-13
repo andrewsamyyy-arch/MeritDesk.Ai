@@ -5,8 +5,16 @@ import { withTenantContext } from "@/db/client";
 import { skillDefinitions, skillRuns, matters, documents, practiceProfileVersions } from "@/db/schema";
 import { AUDIT_ACTIONS, SYSTEM_ACTORS, recordAuditEvent } from "@/lib/audit/service";
 import { failUnfinishedSkillRun } from "@/lib/skill-runs/service";
+import { describeErrorForLog, safeErrorMessage } from "@/lib/errors/safe-error";
+import type { MembershipRole } from "@/lib/roles";
+import { readRequesterRole } from "./tools/shared/signer";
 import { loadFirmIdentitySnapshot } from "@/lib/firm-identity/service";
 import type { FirmIdentitySnapshot } from "@/lib/firm-identity/schema";
+import { loadRecentLegalUpdatesForSkill } from "@/services/monitoring/skill-runs";
+import {
+  readRecentLegalUpdatesSnapshot,
+  type RecentLegalUpdatesSnapshot,
+} from "@/services/monitoring/prompt-section";
 import { getSkillModule, isSupportedSkillName, type AnySkillModule, type SupportedSkillName } from "./skills";
 import { computeSkillContentHash, loadBundledReferences, type ReferenceFile } from "./skill-content";
 import { toJsonSchemaObject } from "./json-schema";
@@ -154,10 +162,16 @@ export async function enqueueSkillRun(params: {
   matterId: string;
   skillName: SupportedSkillName;
   requestedBy: string;
+  /**
+   * The requester's role now (from their Clerk session), kept as
+   * input_snapshot.requesterRole: generators embed a stored signature image
+   * only for an owner/admin or attorney's run (tools/shared/signer.ts).
+   */
+  requesterRole: MembershipRole;
   attorneyNote?: string;
   retryOfRunId?: string;
 }) {
-  const { tenantId, matterId, skillName, requestedBy, attorneyNote, retryOfRunId } = params;
+  const { tenantId, matterId, skillName, requestedBy, requesterRole, attorneyNote, retryOfRunId } = params;
   // skillName arrives from a Server Action, i.e. from the browser: check it
   // against the registry rather than trusting the static type.
   if (!isSupportedSkillName(skillName)) {
@@ -229,6 +243,9 @@ export async function enqueueSkillRun(params: {
     // The firm identity is not versioned, so the run keeps the copy it was
     // queued with: the prompt and any letterhead it generates use exactly this.
     const firmIdentity = await loadFirmIdentitySnapshot(tx, tenantId);
+    // Published legal updates routed to this skill (src/services/monitoring/skill-runs.ts),
+    // kept with the run like the firm identity, so a run and its prompt see the same items.
+    const legalUpdates = await loadRecentLegalUpdatesForSkill(tenantId, skillName, { tx });
 
     const [run] = await tx
       .insert(skillRuns)
@@ -243,7 +260,9 @@ export async function enqueueSkillRun(params: {
           practiceProfileVersionId: activeProfile?.id ?? null,
           documentIds: matterDocuments.map((d) => ({ id: d.id, version: d.version })),
           attorneyNote: attorneyNote ?? null,
+          requesterRole,
           firmIdentity,
+          legalUpdates,
           ...(retryOfRunId ? { retryOfRunId } : {}),
         },
         requestedBy,
@@ -282,10 +301,14 @@ export async function enqueueSkillRun(params: {
       retryLimit: 0,
       expireInSeconds: SKILL_RUN_JOB_EXPIRE_SECONDS,
       heartbeatSeconds: SKILL_RUN_JOB_HEARTBEAT_SECONDS,
+      // The tenant is the job's pg-boss group: the worker caps each tenant's
+      // runs in progress (SKILL_RUN_TENANT_CONCURRENCY_ENV in skill-run-job.ts),
+      // so one firm cannot take every slot.
+      group: { id: tenantId },
     });
     if (!jobId) throw new Error("the queue did not accept the job");
   } catch (err) {
-    const message = err instanceof Error ? err.message : String(err);
+    const message = safeErrorMessage(err);
     await failUnfinishedSkillRun({
       tenantId,
       skillRunId: runId,
@@ -294,7 +317,7 @@ export async function enqueueSkillRun(params: {
       actor: SYSTEM_ACTORS.skillRunQueue,
       reason: "enqueue_failed",
     }).catch((markErr) =>
-      console.error(`enqueueSkillRun: could not mark SkillRun ${runId} failed after its enqueue failed:`, markErr)
+      console.error(`enqueueSkillRun: could not mark SkillRun ${runId} failed after its enqueue failed: ${describeErrorForLog(markErr)}`)
     );
     throw err;
   }
@@ -306,15 +329,16 @@ export async function enqueueSkillRun(params: {
  * The Retry button: queues a fresh run of a failed run's skill on the same
  * matter, with the same case note, as a new row (the failed one stays in the
  * history). It reads the matter's current documents, practice profile and
- * the skill's latest version, like any new run. `requestedBy` is the user
- * who clicked Retry.
+ * the skill's latest version, like any new run. `requestedBy` and
+ * `requesterRole` are the user who clicked Retry.
  */
 export async function retrySkillRun(params: {
   tenantId: string;
   skillRunId: string;
   requestedBy: string;
+  requesterRole: MembershipRole;
 }): Promise<{ runId: string; matterId: string }> {
-  const { tenantId, skillRunId, requestedBy } = params;
+  const { tenantId, skillRunId, requestedBy, requesterRole } = params;
   const original = await withTenantContext(tenantId, async (tx) => {
     const [row] = await tx
       .select({
@@ -350,6 +374,7 @@ export async function retrySkillRun(params: {
     matterId: original.matterId,
     skillName: original.skillName,
     requestedBy,
+    requesterRole,
     attorneyNote,
     retryOfRunId: original.id,
   });
@@ -436,6 +461,7 @@ export async function processSkillRun(skillRunId: string, tenantId: string): Pro
         practiceProfileVersionId: string | null;
         attorneyNote?: string | null;
         firmIdentity?: unknown;
+        legalUpdates?: unknown;
       };
       let practiceProfileMarkdown: string | null = null;
       if (inputSnapshot.practiceProfileVersionId) {
@@ -462,6 +488,10 @@ export async function processSkillRun(skillRunId: string, tenantId: string): Pro
         practiceProfileMarkdown,
         firmIdentity,
         attorneyNote: inputSnapshot.attorneyNote,
+        // Null for a run queued before it was recorded: such a run embeds no signature image.
+        requesterRole: readRequesterRole(run.inputSnapshot),
+        // Null for a run queued before the legal-update monitor existed: its prompt is unchanged.
+        recentLegalUpdates: readRecentLegalUpdatesSnapshot(inputSnapshot.legalUpdates),
       };
     });
 
@@ -475,10 +505,12 @@ export async function processSkillRun(skillRunId: string, tenantId: string): Pro
       contentHash: inputs.skillDef.contentHash,
       practiceProfileMarkdown: inputs.practiceProfileMarkdown,
       firmIdentity: inputs.firmIdentity,
+      recentLegalUpdates: inputs.recentLegalUpdates,
       skillRunId: run.id,
       matter: inputs.matter,
       matterDocuments: inputs.matterDocuments,
       attorneyNote: inputs.attorneyNote ?? undefined,
+      requesterRole: inputs.requesterRole,
       audit,
     });
 
@@ -528,7 +560,8 @@ export async function processSkillRun(skillRunId: string, tenantId: string): Pro
           .update(skillRuns)
           .set({
             status: "failed",
-            errorMessage: err instanceof Error ? err.message : String(err),
+            // Shown on the matter page; never a query's bound values or a tool's raw input.
+            errorMessage: safeErrorMessage(err),
             // What the run did retrieve before failing stays on the record.
             verificationLog: audit.verificationLog,
             inputSnapshot: snapshotWithAudit(),
@@ -562,7 +595,7 @@ export async function processSkillRun(skillRunId: string, tenantId: string): Pro
     } catch (recordErr) {
       // Keep the run's own error as the one pg-boss records; the stuck-run
       // sweep fails the row later if this write never lands.
-      console.error(`processSkillRun: could not record the failure of SkillRun ${skillRunId}:`, recordErr);
+      console.error(`processSkillRun: could not record the failure of SkillRun ${skillRunId}: ${describeErrorForLog(recordErr)}`);
     }
     throw err;
   }
@@ -602,7 +635,7 @@ async function countUserBlockTokens(content: Anthropic.ContentBlockParam[]): Pro
     const res = await anthropic.messages.countTokens({ model: MODEL, messages: [{ role: "user", content }] });
     return res.input_tokens;
   } catch (err) {
-    console.warn("countTokens failed; using token estimates for document budgeting:", err);
+    console.warn(`countTokens failed; using token estimates for document budgeting: ${describeErrorForLog(err)}`);
     return null;
   }
 }
@@ -808,7 +841,7 @@ export type SkillLoopDeps = {
 
 /**
  * The agentic loop for one run: system prompt (SKILL.md + references +
- * runtime notes + practice profile + firm identity), the matter documents,
+ * recent legal updates + runtime notes + practice profile + firm identity), the matter documents,
  * the skill's client tools, its server tools, and a submit_report tool whose
  * schema is the skill's output schema. Returns the validated report.
  *
@@ -847,11 +880,15 @@ export async function executeSkillLoop(
      * letterhead and signer fields from. Null renders the "not set up" text.
      */
     firmIdentity: FirmIdentitySnapshot | null;
+    /** The legal updates the run was queued with (input_snapshot.legalUpdates); null or absent adds no section. */
+    recentLegalUpdates?: RecentLegalUpdatesSnapshot | null;
     /** The skill_runs row, for audit entries tools write; absent in tests. */
     skillRunId?: string;
     matter: typeof matters.$inferSelect;
     matterDocuments: (typeof documents.$inferSelect)[];
     attorneyNote?: string;
+    /** input_snapshot.requesterRole; null or absent: generators embed no signature image. */
+    requesterRole?: MembershipRole | null;
     audit: RunAudit;
   },
   deps: SkillLoopDeps = {}
@@ -911,6 +948,7 @@ export async function executeSkillLoop(
         referenceFiles,
         runtimeNotes,
         firmIdentity: params.firmIdentity,
+        recentLegalUpdates: params.recentLegalUpdates,
       }),
       cache_control: cacheControl,
     },
@@ -922,6 +960,8 @@ export async function executeSkillLoop(
     requestedBy: params.requestedBy,
     skillRunId: params.skillRunId ?? null,
     firmIdentity: params.firmIdentity,
+    attorneyNote: params.attorneyNote?.trim() || null,
+    requesterRole: params.requesterRole ?? null,
     verificationLog: params.audit.verificationLog,
     generatedDocuments: new Map(),
     toolImages: { budget: 0, used: 0 },
@@ -994,7 +1034,8 @@ export async function executeSkillLoop(
           throw new RequestTooLargeError(params.skillName, size, true);
         }
         if (!isUnparseableToolInput(err) || attempt >= MAX_UNPARSEABLE_TOOL_INPUT_RETRIES) throw err;
-        console.warn(`${params.skillName}: a streamed tool input was not parseable JSON; re-sending the turn:`, err);
+        // Never log the error itself: its message ends with the partial tool input (case content).
+        console.warn(`${params.skillName}: a streamed tool input was not parseable JSON; re-sending the turn: ${describeErrorForLog(err)}`);
       }
     }
   };

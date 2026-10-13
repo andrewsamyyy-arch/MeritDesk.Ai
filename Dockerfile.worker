@@ -16,6 +16,9 @@
 #   in requirements.txt;
 # - util-linux (setpriv, unshare) for the sandbox those tools run in.
 # The web app's Dockerfile deliberately carries none of these.
+# The worker runs several jobs at once; the settings that bound them (and
+# the Node heap cap, NODE_OPTIONS) are in fly.worker.toml's [env], next to
+# the VM size they were chosen for.
 
 FROM node:22-slim
 
@@ -35,10 +38,18 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 
 # Sandbox for every tool that reads untrusted bytes (clamscan, pdfinfo,
 # pdftotext, python-docx, LibreOffice, pdftoppm, the Python document
-# generators): src/services/sandbox/untrusted-exec.ts runs each one as this
-# unprivileged user (setpriv), in a network namespace with no interfaces up
-# (unshare --net), with an environment that holds no secrets. The worker
-# itself stays root so it can drop to this user and create the namespace
+# generators): src/services/sandbox/untrusted-exec.ts runs each call as one
+# of these unprivileged users (setpriv), leased for that call alone so two
+# jobs running at once (two firms' uploads or drafts) never share an
+# identity or each other's files, in new network and PID namespaces
+# (unshare --net --pid: no network, and nothing the tool starts outlives
+# it), under file-size and process limits (prlimit), with an environment
+# that holds no secrets. The pool has one user per job the worker can run
+# at once at the highest concurrency settings (16 skill runs and 8 upload
+# jobs: SKILL_RUN_CONCURRENCY and DOCUMENT_INGEST_CONCURRENCY in
+# src/services/queue/), each with a group of its own;
+# with fewer users a call waits for one instead. The worker
+# itself stays root so it can drop to these users and create the namespaces
 # (and so freshclam can update the signatures it owns). With
 # UNTRUSTED_TOOLS_SANDBOX=required the worker refuses to run those tools at
 # all when the sandbox is not available: uploads then stay "Not scanned" and
@@ -47,11 +58,15 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 # apt-get above installs the current Debian security release of each
 # package (LibreOffice included) at build time, so rebuild the image to pick
 # up new security fixes; the startup log prints the LibreOffice version.
-RUN groupadd --system --gid 10001 doctools \
-  && useradd --system --uid 10001 --gid 10001 --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin doctools
 ENV UNTRUSTED_TOOLS_UID=10001 \
-    UNTRUSTED_TOOLS_GID=10001 \
+    UNTRUSTED_TOOLS_UID_COUNT=24 \
     UNTRUSTED_TOOLS_SANDBOX=required
+RUN for i in $(seq 0 $((UNTRUSTED_TOOLS_UID_COUNT - 1))); do \
+      id=$((UNTRUSTED_TOOLS_UID + i)); \
+      groupadd --system --gid "$id" "doctools$i" \
+      && useradd --system --uid "$id" --gid "$id" --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin "doctools$i" \
+      || exit 1; \
+    done
 
 # ClamAV signatures, the tradeoff:
 # - Fetched once here, at build time, so every container starts with a
@@ -68,8 +83,10 @@ ENV UNTRUSTED_TOOLS_UID=10001 \
 # If no database is present at all, clamscan exits with an error and the
 # ingest job marks the upload "error" (not scanned), never "clean".
 # Each scan loads the whole database (about 1 GB of RAM and tens of seconds),
-# which is why fly.worker.toml gives this VM 2 GB; a clamd daemon is the
-# scale-up path if upload volume makes that too slow.
+# so the worker runs one scan at a time (MALWARE_SCAN_CONCURRENCY,
+# src/services/queue/concurrency.ts) and fly.worker.toml counts it in the
+# VM's memory budget; a clamd daemon is the scale-up path if upload volume
+# makes that too slow.
 RUN freshclam --stdout || echo "freshclam failed at build time; the container retries at start"
 
 WORKDIR /app
