@@ -93,12 +93,6 @@ export type SummaryDecision = {
 export function applySummaryRules(params: {
   item: { itemType: string; circuit: string | null; rawExcerpt: string; title: string };
   documentQuotes: readonly DocumentQuote[];
-  /**
-   * False when the listing text is not the publication's own words (Passim's
-   * derived summary of an item): passages then count only when found in the
-   * document quotes. Default true.
-   */
-  excerptIsSourceText?: boolean;
   output: SummaryOutput;
   /** Reference file name (TARGET_REFERENCE_FILES key) -> its text. */
   targetFiles: ReadonlyMap<string, string>;
@@ -107,7 +101,7 @@ export function applySummaryRules(params: {
 }): SummaryDecision {
   const { item, output } = params;
   const isCourt = item.itemType === "Court of appeals published opinion";
-  const sourceTexts = [...(params.excerptIsSourceText === false ? [] : [item.rawExcerpt]), ...params.documentQuotes.map((q) => q.text)];
+  const sourceTexts = [item.rawExcerpt, ...params.documentQuotes.map((q) => q.text)];
   const { verified, rejected } = verifyPassages(output.quotedPassages, sourceTexts);
   const topics = [...new Set(output.topics)];
 

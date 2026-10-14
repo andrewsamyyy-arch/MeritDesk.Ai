@@ -35,10 +35,6 @@ export type RecentLegalUpdate = {
   summary: string;
   /** Why routing matched it to this skill. */
   matchedBecause: string[];
-  /** Set only for an item from Passim AI's update feed (absent for the official sources, whose rendering is unchanged). */
-  viaPassim?: boolean;
-  /** False when the stored excerpt is Passim's own summary rather than the publication's words. */
-  excerptIsSourceText?: boolean;
 };
 
 export type RecentLegalUpdatesSnapshot = {
@@ -71,8 +67,6 @@ const snapshotSchema = z.object({
       ),
       summary: z.string(),
       matchedBecause: z.array(z.string()),
-      viaPassim: z.boolean().optional(),
-      excerptIsSourceText: z.boolean().optional(),
     })
   ),
 });
@@ -115,17 +109,7 @@ export function buildRecentLegalUpdatesSection(snapshot: RecentLegalUpdatesSnaps
     lines.push(`- Official link: ${item.officialUrl}`);
     if (item.listedOnUrl !== item.officialUrl) lines.push(`- Listed on: ${item.listedOnUrl}`);
     if (item.courtWeight) lines.push(`- Weight: ${item.courtWeight}`);
-    if (item.viaPassim) {
-      lines.push(
-        `- Listed by Passim AI's update feed (a third-party research service), not read by the app from the official listing${item.documentQuotes.length ? "; the document passages below were quoted from the official link" : ""}.`
-      );
-    }
-    const excerpt = clip(item.rawExcerpt.replace(/\s*\n\s*/g, " / "), EXCERPT_CHARS);
-    lines.push(
-      item.excerptIsSourceText === false
-        ? `- Passim's own summary (not the official text; do not rely on it or quote it): "${excerpt}"`
-        : `- Official text: "${excerpt}"`
-    );
+    lines.push(`- Official text: "${clip(item.rawExcerpt.replace(/\s*\n\s*/g, " / "), EXCERPT_CHARS)}"`);
     for (const q of item.documentQuotes.slice(0, 6)) {
       const ref = pageRef(q);
       lines.push(`- Quoted from the document${ref ? ` (${ref})` : ""}${q.label ? `, ${q.label}` : ""}: "${clip(q.text, QUOTE_CHARS)}"`);

@@ -96,8 +96,7 @@ pg_roles WHERE rolname = current_user;` (both false).
    profile version (it becomes part of every later skill run's prompt),
    edit the firm identity on the Firm page (letterhead, attorney roster,
    signature images) and mark legal updates reviewed; only owner/admin may
-   start a legal-update check outside the daily schedule and turn Passim
-   research on or off for the firm. `read_only` may
+   start a legal-update check outside the weekly schedule. `read_only` may
    open pages and download clean documents, nothing else. Any other Clerk role,
    including Clerk's default `org:member`, is treated as `read_only`, so give
    new members one of the four roles above. A skill run records the role of
@@ -169,26 +168,12 @@ pg_roles WHERE rolname = current_user;` (both false).
    this — it's an account-level setting, not something in this codebase.
    The research skills' web tools are already configured in the
    ZDR-eligible way (see "Web research and the verification log" below).
-   Passim research is not: Anthropic's MCP connector is not ZDR-eligible, so
-   it stays off unless a firm turns it on knowingly (see "Passim AI legal
-   research").
 3. Put the key in `.env.local` as `ANTHROPIC_API_KEY`.
 4. In the Claude Console, leave **web search** enabled for the
    organization (Settings, Capabilities): research skills use the API's web
    search and web fetch tools, and a request that includes them fails if an
    administrator has disabled web search. An organization-level domain
    allow list there also limits what any skill can search or fetch.
-
-### Passim AI (optional legal research)
-
-Only if the firm subscribes to Passim AI (see "Passim AI legal research"
-below). Without it, leave both variables unset and nothing changes.
-
-1. Get from Passim the MCP server's https endpoint (Streamable HTTP) and a
-   bearer token for this deployment. Confirm in writing that the firm's
-   Passim agreement allows use inside a product that serves several firms,
-   and that it covers client facts in research queries.
-2. Put them in `.env.local` as `PASSIM_MCP_URL` and `PASSIM_MCP_TOKEN`.
 
 Copy `.env.example` to `.env.local` and fill in all of the above.
 
@@ -314,7 +299,7 @@ the limits it uses at startup (`[worker] concurrency: ...`).
   skill-run queue (`localConcurrency` in `src/worker.ts`), each working one
   job at a time, and `DOCUMENT_INGEST_CONCURRENCY` on the upload queue, so
   a new upload is never stuck behind long drafting runs. The stuck-run
-  sweep and the daily legal-update check each have their own poller, so
+  sweep and the weekly legal-update check each have their own poller, so
   they run on schedule even when every slot is busy.
 - **Per-tenant fairness.** Jobs are sent with their tenant as the pg-boss
   group, and the worker caps each tenant's jobs in progress
@@ -403,7 +388,7 @@ the change it records, through `recordAuditEvent` in
 | `document.upload_initiated` | an upload's document row is created and its presigned PUT URL issued | the uploading user |
 | `document.download` | a presigned download URL is issued | the user |
 | `document.download_blocked` | a download is refused because the file has not scanned clean (`after.reason`: `malware_scan_infected`, `malware_scan_pending` or `malware_scan_error`) | the user |
-| `skill_run.requested` | a run is queued, including a Retry (`after.retryOfRunId`; `after.passimEnabled` says whether it was queued with Passim research on) | the requesting user |
+| `skill_run.requested` | a run is queued, including a Retry (`after.retryOfRunId`) | the requesting user |
 | `skill_run.completed` | the worker records a run's report | `system:skill-run-worker` |
 | `skill_run.failed` | a run is marked failed (`after.reason`: `run_error`, `enqueue_failed`, `stuck_running`, `worker_stopped`, `never_started`, `worker_shutdown`) | `system:skill-run-worker`, `system:skill-run-queue`, `system:stuck-run-sweeper` or `system:worker-shutdown` |
 | `practice_profile.confirm` | a practice profile version is confirmed and becomes active (value kept from before this list) | the confirming user |
@@ -419,7 +404,6 @@ the change it records, through `recordAuditEvent` in
 | `matter.update` | a matter's details (status, venue, circuit, court, NTA date, one-year clock date, next hearing date) are changed on the matter page (`after.changedFields` names the fields; `before.status` / `after.status`) | the user |
 | `legal_update.review` | an attorney or owner/admin marks a legal update reviewed (`after.hasNote`; the note is never logged) | the user |
 | `legal_update.check_requested` | an owner/admin asks for a legal-update check now (`after.queued`) | the user |
-| `passim_research.enable` / `.disable` | an owner/admin turns Passim research on or off for the firm's skill runs on the Firm page (`before.enabled`, `after.enabled`, `after.disclosureVersion`: the version of the on-screen text accepted) | the user |
 
 Every row has the tenant, the actor (a Clerk user id, or a `system:` id for
 what the app does itself, with the user the run was for in
@@ -597,10 +581,8 @@ for this model:
   failed by the stuck-run sweep (see "Stuck runs, Retry, and worker
   shutdown").
 - **Audit:** `skill_runs.input_snapshot.modelRun` holds the model, which
-  model(s) actually served the run, stop reasons, and token, web-tool and
-  Passim-call usage.
-- **Passim:** for a firm that turned it on, every request also carries the
-  MCP connector (see "Passim AI legal research").
+  model(s) actually served the run, stop reasons, and token and web-tool
+  usage.
 
 ### Generated Word documents
 
@@ -763,129 +745,18 @@ check and motion self-review) reads one CFR section's current text through
 the eCFR's API, since the eCFR's web pages turn automated clients away, and
 logs each call the same way.
 
-### Passim AI legal research
-
-Passim AI is a read-only U.S. immigration-law research service the firm
-subscribes to, exposed as a remote MCP server: agency and court decisions
-(BIA published and unpublished, AG, AAO, the Supreme Court, the federal
-circuit and district courts, BALCA, OCAHO, IJ decisions, state criminal case
-law), the INA, U.S. Code and CFR, agency manuals and guidance (USCIS Policy
-Manual, FAM, the practice manuals), country-conditions reporting, the Federal
-Register, USCIS forms and fees, the Visa Bulletin, criminal codes, EOIR
-statistics and a national case-law library, refreshed daily by Passim. The
-app connects to it live and copies none of it. Everything here is off unless
-`PASSIM_MCP_URL` and `PASSIM_MCP_TOKEN` are set (`src/services/passim/config.ts`);
-without them the app behaves exactly as before.
-
-- **Skill runs** reach Passim through the Anthropic API's MCP connector
-  (`src/services/skill-runner/passim.ts`), following the claude-api skill:
-  the `mcp-client-2025-11-20` beta, an `mcp_servers` entry with the token as
-  `authorization_token`, and an `mcp_toolset` in allowlist mode
-  (`default_config: { enabled: false }`, then each of the 35 read-only tools
-  in `src/services/passim/tool-names.ts` enabled by name), so a tool Passim
-  adds later is never offered until it is added there. Anthropic makes the
-  calls; the response carries `mcp_tool_use` / `mcp_tool_result` blocks that
-  `run.ts` sends back unchanged as part of the assistant turn, through
-  `pause_turn`, mixed client and server tool turns (a pending MCP call is
-  treated like a pending web search), the refusal-fallback echo rule, and
-  dropped `max_tokens` turns. The request-size budget counts them (every
-  request is measured as sent), and a run with Passim gets the smaller share
-  of the request for matter attachments, as runs with `web_fetch` do.
-- **Per firm, opt-in.** A skill run's research queries are written from the
-  matter's documents and case note, so they can carry case facts; turning
-  Passim on makes it a third-party processor of the firm's client data. An
-  owner/admin turns it on for the firm on the **Firm** page after reading what
-  is sent where (`src/lib/passim/disclosure.ts`) and ticking a box; each change
-  is audited (`passim_research.enable` / `.disable`) and stored in
-  `tenant_passim_settings` (migration 0007, tenant RLS; its own table rather
-  than a `firm_identities` column, because that row needs a legal name, is
-  edited by attorneys too and renders into every prompt). A run records
-  whether it was queued with Passim on (`input_snapshot.passim`) and uses it
-  only if the deployment still has it configured and the firm has not turned
-  it off when the run starts; what the run did is in `input_snapshot.passimRun`
-  (never the token), and the number of Passim calls in
-  `input_snapshot.modelRun.usage.passimToolCalls`.
-- **Which skills.** Every skill gets every read-only tool by default. A skill
-  module opts out with `passim: false` (orthography check, fee proof packet,
-  the two declaration drafts, which cite no law, and the interview prep
-  review, whose skill bars research outside the record) or narrows the tools
-  with `passim: { tools: [...] }` (written pleadings, the I-130 expedite
-  build and the I-90 build and review: statute, regulation, manual and form
-  tools only). See `docs/ADDING_A_SKILL.md` 2.4a.
-- **Prompt.** With Passim on, the "How this app runs the skill" section adds
-  Passim's own usage rules (research first, resolve governing text and
-  controlling and adverse authority, `check_validity` before relying on a
-  case, recency through `get_regulatory_updates` and `get_corpus_info`,
-  official-URL hyperlinks only with "(no verified external source URL)" when
-  there is none, no invented citations, holdings or URLs, unpublished BIA and
-  AAO decisions labeled non-precedential, A-numbers redacted as A***-***-123 in
-  research findings) and says Passim supersedes `web_search` for what it holds,
-  with the web tools kept for what it lacks. Queries must not carry client
-  identifiers. `skills-content/` is unchanged.
-- **Verification log.** Every Passim call is written to
-  `skill_runs.verification_log` as it comes back (`source: "passim"`: the tool,
-  the citation or query asked for, the status, and each authority returned
-  with its title, citation, document id, official URL and any treatment
-  status, marked as checked when it came from `check_validity`). Passim reader
-  links are dropped. Under each run the matter page lists the authorities
-  retrieved through Passim with their treatment status (never shown as a
-  clearance), marks each citation and URL in the report as retrieved through
-  Passim, a search result only, or not retrieved in this run, and shows a
-  reader link in the report as text, never as a link.
-- **Daily updates.** See "Legal updates": the check adds Passim's
-  `get_regulatory_updates` feed as a source and records Passim's library
-  status, using the app's own MCP client (`@modelcontextprotocol/sdk`,
-  Streamable HTTP, bearer token; `src/services/passim/mcp-client.ts`). Those
-  calls carry no client data and do not depend on any firm's opt-in.
-
-**Zero Data Retention: the MCP connector is not eligible.** The claude-api
-skill's bundled reference does not state it; Anthropic's MCP connector
-documentation, which the skill points to for anything it does not cover,
-lists the connector as not ZDR-eligible: what is exchanged with the MCP
-server (tool definitions, each call and each result) is retained under
-Anthropic's standard data retention policy even for an organization with a
-ZDR arrangement. The Firm page says so plainly before anyone turns Passim on.
-What Passim itself retains is governed by the firm's agreement with Passim.
-
-**Licensing.** This is one deployment serving several firms. Use of Passim
-inside it, by every firm that turns it on, must be allowed by the Passim
-agreement (whose subscription, which firms it covers, and whether client
-facts may be sent). Confirm that with Passim before setting the variables.
-
 ### Legal updates
 
-The daily legal-update monitor is the platform version of the
+The weekly legal-update monitor is the platform version of the
 `eoir-weekly-update` skill (`src/services/monitoring/`, page `/updates`).
-Every day at 5:00 a.m. U.S. Central time (cron `0 5 * * *` in
-`America/Chicago`), and when an owner/admin presses **Check now** on
+Every Monday at 12:00 UTC, and when an owner/admin presses **Check now** on
 `/updates`, the worker checks the official sources listed in
 `skills-content/eoir-weekly-update/references/sources.md` (AG and BIA
 precedent, EOIR policy memoranda, the Immigration Court and BIA Practice
 Manual update lines and the Policy Manual's table of changes, EOIR notices,
 and immigration opinions from the courts of appeals), plus USCIS form
 updates, USCIS Policy Manual updates and the Federal Register API. Only one
-check runs at a time (a check still running when the next one is due is not
-doubled), and re-running is idempotent: items already stored are recognized
-by source, id and content hash.
-
-With Passim configured, the same check then:
-
-- reads Passim's update feed (`get_regulatory_updates`, from two days before
-  the last successful read) as one more source, "Passim AI update feed":
-  each item is stored with the official URL and the text Passim returned
-  (marked when that text is Passim's own summary rather than the
-  publication's words; a summary then rests only on passages quoted from the
-  official document, read from the official sources' own hosts). A new item
-  another source already stored (same Federal Register document, same
-  official link, or a citation containing Passim's, within 31 days by stated
-  date) is stored as a duplicate. Items without an official link are left
-  out, with a note;
-- records Passim's library status from `get_corpus_info`
-  (`passim_library_status_checks`): the newest decision date, reference
-  sources by freshness grade, and each source Passim reports as failed or
-  stale. `/updates` shows it as **Library status**, with a warning when Passim
-  reports failed or stale sources, when the check itself failed, or when no
-  status was recorded in the last 36 hours.
+check runs at a time.
 
 - **Fetching** works like `fetch_uscis_page`: https only, each source's
   host allow list checked on every redirect, size and content-type limits,
@@ -1021,13 +892,6 @@ matching item in "5. First deploy checklist" has been done.
   permission or attorney release step for documents that carry one.
 - **Runs queued before this version** have no `input_snapshot.requesterRole`
   (they embed no signature image) and no `input_snapshot.legalUpdates`.
-- **Passim has never been reached.** No token was available where it was
-  built, so the MCP connector requests, Passim's real result shapes in a
-  skill run, its update feed and its library status have been exercised only
-  against scripted responses and a local mock server (shaped after sample
-  results of Passim's read-only tools). The first-deploy checklist
-  has the items to check. The opt-in screen and the README's ZDR statement
-  rest on Anthropic's MCP connector documentation as of October 2026.
 
 ## 4. Deployment (Fly.io)
 
@@ -1091,13 +955,6 @@ reset --hard` rewrites them all.
    ```bash
    fly secrets set -a <web-app-name> CLERK_SECRET_KEY=... CLERK_WEBHOOK_SECRET=placeholder-until-step-7
    ```
-   Only with a Passim subscription whose agreement allows this deployment
-   (see "Passim AI legal research"), on **both** apps (the web app shows the
-   Firm page setting and the Library status; the worker makes the calls):
-   ```bash
-   fly secrets set -a <web-app-name>    PASSIM_MCP_URL=... PASSIM_MCP_TOKEN=...
-   fly secrets set -a <worker-app-name> PASSIM_MCP_URL=... PASSIM_MCP_TOKEN=...
-   ```
 5. Deploy both, **worker first**:
    ```bash
    fly deploy -c fly.worker.toml
@@ -1154,10 +1011,8 @@ figures in `fly.worker.toml` are estimates until the load items are done.
 **Deploy and migrations**
 
 - [ ] **Order.** Worker first, so its `release_command` runs `npm run
-  release` (`db:migrate`, including 0005_legal_updates,
-  0006_rls_tenant_setting and 0007_passim, then `db:seed-skills`) before the
-  web app. `enqueueSkillRun` reads `tenant_passim_settings` when Passim is
-  configured, so a web app with the Passim variables set needs 0007 applied.
+  release` (`db:migrate`, including 0005_legal_updates and
+  0006_rls_tenant_setting, then `db:seed-skills`) before the web app.
   `enqueueSkillRun` reads `legal_updates` inside its transaction, so a web
   app running against an unmigrated database cannot queue skill runs. If
   0006 stops on its new unique index, a tenant has two active practice
@@ -1176,12 +1031,9 @@ figures in `fly.worker.toml` are estimates until the load items are done.
 - [ ] `[worker] concurrency: 4 skill run(s) at once, at most 2 per tenant;
   2 upload job(s) at once, at most 1 per tenant; 2 LibreOffice
   conversion(s) and 1 ClamAV scan(s) at once`, with no `[limits]` warnings.
-- [ ] `[worker] listening on "legal-update-check" (schedule "0 5 * * *"
-  America/Chicago)`, the `pgboss.schedule` row for the queue now has that
-  cron and time zone (the old Monday row replaced, not added to), and pg-boss
-  12 accepted policy `"exclusive"` and `heartbeatSeconds` 300 on
-  `createQueue`. The next morning's check starts at 5:00 Central (10:00 or
-  11:00 UTC, by daylight saving time).
+- [ ] `[worker] listening on "legal-update-check" (schedule "0 12 * * 1"
+  UTC)`, the `pgboss.schedule` row exists, and pg-boss 12 accepted policy
+  `"exclusive"` and `heartbeatSeconds` 300 on `createQueue`.
 - [ ] `[ingest] untrusted-tool sandbox: isolated: 24 uids from 10001, one per
   call, ...`, and the startup check of clamscan, pdftotext, python-docx and
   LibreOffice (with the signature database date and the LibreOffice
@@ -1355,52 +1207,3 @@ figures in `fly.worker.toml` are estimates until the load items are done.
   controls and no Check now; attorney sees review only; owner/admin sees
   both. The nav badge count matches unreviewed items of the last 90 days.
   `legal_update.review` rows carry `after.hasNote` and no note text.
-
-**Passim AI** (only with `PASSIM_MCP_URL` and `PASSIM_MCP_TOKEN` set; never
-run against the real server)
-
-- [ ] **Agreement.** The firm's Passim agreement allows use inside this
-  multi-firm deployment and covers client facts in research queries; the
-  Anthropic organization's data retention terms are understood for the MCP
-  connector (not ZDR-eligible).
-- [ ] **Off without the variables.** With both unset, the Firm page shows no
-  Passim section, `/updates` shows no Library status or Passim source row,
-  and a skill run's first request has `betas` `[server-side-fallback-2026-07-01]`
-  and no `mcp_servers`.
-- [ ] **Row-level security after 0007, as the runtime role.**
-  `tenant_passim_settings` is visible only in its own tenant context;
-  `passim_library_status_checks` can be read anywhere and written only in
-  service context.
-- [ ] **Opt-in.** Only an owner/admin sees the switch; turning it on needs
-  the box ticked, and a forged call without the current disclosure version is
-  refused. Each change writes one `passim_research.enable` or `.disable` row.
-- [ ] **First skill run with Passim on** (claim-evaluation or
-  legal-argument-research): the API accepts the first request (beta
-  `mcp-client-2025-11-20`, the `mcp_servers` entry, the allowlisted
-  toolset); `mcp_tool_use` / `mcp_tool_result` blocks come back and the run
-  continues past them; `input_snapshot.passimRun.used` is true and
-  `modelRun.usage.passimToolCalls` matches the calls; the verification log has
-  one `passim` entry per call; the matter page lists the authorities with
-  official links (no Passim reader links) and the `check_validity` statuses.
-  Compare the real result JSON with `src/services/passim/results.ts` (records,
-  `url`, `document_id`, `validity_status`, `metadata.status`) and adjust it if
-  Passim's shapes differ.
-- [ ] **Tool list.** The toolset's tool names match what Passim's server
-  exposes (a name it does not have is only logged by the API, so a renamed
-  tool would silently never be offered).
-- [ ] **Turned off mid-queue.** Queue a run, turn Passim off, let the run
-  start: `passimRun.reason` is `firm_turned_off` and its requests carry no
-  `mcp_servers`.
-- [ ] **Passim unreachable** (wrong token): a run fails with the "could not
-  use the Passim MCP server" message, the token appears nowhere (the run's
-  error, the logs, pg-boss's job output).
-- [ ] **Opt-out skills.** orthography-check and declaration-draft runs carry
-  no MCP connector even with Passim on.
-- [ ] **Daily check.** The first check records the Passim feed as baseline
-  and one `passim_library_status_checks` row; a later check stores new
-  Passim items, with the ones an official source already found as
-  duplicates. `/updates` shows Library status; a wrong token shows the failed
-  check in red and the feed's source row as failed.
-- [ ] **Cost.** Passim's tool definitions add to every request of a run that
-  uses it; check the input tokens per request against a run without it, and
-  whether the toolset should use `defer_loading` with tool search.

@@ -3,7 +3,6 @@ import { describeErrorForLog } from "@/lib/errors/safe-error";
 import { collectSource, ListingMarkupError } from "./collectors";
 import { diffSourceItems } from "./diff";
 import { OfficialFetchError } from "./http";
-import { checkPassim } from "./passim";
 import { SOURCES, type SourceDefinition } from "./sources";
 import {
   closeInterruptedRuns,
@@ -20,7 +19,7 @@ import {
 } from "./store";
 import { loadSummarizerContext, summarizeItem } from "./summarize";
 
-// One check of every official source (the daily schedule, or an
+// One check of every official source (the weekly schedule, or an
 // owner/admin's "Check now"), the platform version of the
 // eoir-weekly-update skill's Steps 2-5:
 //
@@ -28,9 +27,6 @@ import { loadSummarizerContext, summarizeItem } from "./summarize";
 //    with its own check row, in its own transaction. A source that fails
 //    (fetch refused or failed, page layout not recognized, anything else) is
 //    recorded as failed and the run moves on; nothing is guessed for it.
-//    When the deployment has Passim configured, its update feed is checked
-//    after the official sources (so an item they already found is stored as
-//    a duplicate) and its library status is recorded (./passim.ts).
 // 2. New items are summarized, newest first, within this run's budgets
 //    (summaries, document reads, wall clock). Each item succeeds or fails on
 //    its own; what the budget does not reach stays pending for the next run.
@@ -139,7 +135,6 @@ export async function runLegalUpdateCheck(params: { trigger: RunTrigger; pgBossJ
   };
   try {
     for (const source of SOURCES) await checkSource(runId, source, now, totals);
-    await checkPassim(runId, now, totals);
     try {
       await summarizePending(totals);
     } catch (err) {

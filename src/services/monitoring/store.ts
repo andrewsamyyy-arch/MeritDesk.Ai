@@ -1,12 +1,12 @@
 import "server-only";
 import { and, asc, desc, eq, inArray, lt, ne, or, sql } from "drizzle-orm";
-import { withServiceContext, type db } from "@/db/client";
-import { legalUpdateRuns, legalUpdates, legalUpdateSourceChecks, passimLibraryStatusChecks, type PassimProblemSource } from "@/db/schema";
+import { withServiceContext } from "@/db/client";
+import { legalUpdateRuns, legalUpdates, legalUpdateSourceChecks } from "@/db/schema";
 import type { CollectResult } from "./collectors";
 import type { KnownItem, SourceDiff } from "./diff";
 import { courtWeightLine } from "./routing";
 import { sourceLabel } from "./sources";
-import type { LegalUpdateSourceKey, ParsedItem } from "./types";
+import type { LegalUpdateSourceKey } from "./types";
 
 // The monitor's writes. Every one runs in service context (withServiceContext):
 // legal_updates and its run tables are global, and their RLS policy
@@ -97,74 +97,12 @@ export async function loadKnownItems(source: LegalUpdateSourceKey): Promise<Know
   );
 }
 
-/** A link in comparable form: lowercase, without the scheme, "www." or trailing slashes. */
-export function linkDedupeKey(url: string): string {
-  return url.trim().toLowerCase().replace(/^https?:\/\/(www\.)?/, "").replace(/\/+$/, "");
-}
-
-/**
- * A citation in comparable form (the same rule as the SQL in
- * officialCopyOf): lowercase, periods dropped, "I & N" as "I&N", other
- * punctuation and spaces as single spaces. Null when too short or without a
- * number to be specific.
- */
-export function citationDedupeKey(citation: string | null | undefined): string | null {
-  if (!citation) return null;
-  const key = citation
-    .toLowerCase()
-    .replace(/\./g, "")
-    .replace(/\s*&\s*/g, "&")
-    .replace(/[^a-z0-9&]+/g, " ")
-    .trim();
-  return /\d/.test(key) && key.replace(/\s/g, "").length >= 6 ? key : null;
-}
-
-/**
- * Another source's row for the same publication as a new Passim item: the
- * same official link (as its official or document URL) or a citation that
- * contains the item's citation word for word, and, when both state a date,
- * dated within 31 days of it (a manual chapter's page keeps its link across
- * many updates). Returns that row's source, or null.
- */
-async function officialCopyOf(tx: typeof db, source: LegalUpdateSourceKey, item: ParsedItem): Promise<string | null> {
-  const links = [...new Set([item.officialUrl, item.documentUrl].filter((u): u is string => Boolean(u)).map(linkDedupeKey))];
-  const citationKey = citationDedupeKey(item.citation);
-  const normalizedLink = (column: typeof legalUpdates.officialUrl | typeof legalUpdates.documentUrl) =>
-    sql`regexp_replace(regexp_replace(lower(coalesce(${column}, '')), '^https?://(www\\.)?', ''), '/+$', '')`;
-  const sameLink = links.length
-    ? or(inArray(normalizedLink(legalUpdates.officialUrl), links), inArray(normalizedLink(legalUpdates.documentUrl), links))
-    : undefined;
-  const sameCitation = citationKey
-    ? sql`(' ' || trim(regexp_replace(regexp_replace(replace(lower(coalesce(${legalUpdates.citation}, '')), '.', ''), '\\s*&\\s*', '&', 'g'), '[^a-z0-9&]+', ' ', 'g')) || ' ') like ${`% ${citationKey} %`}`
-    : undefined;
-  const match = sameLink && sameCitation ? or(sameLink, sameCitation) : (sameLink ?? sameCitation);
-  if (!match) return null;
-  const [row] = await tx
-    .select({ source: legalUpdates.source })
-    .from(legalUpdates)
-    .where(
-      and(
-        ne(legalUpdates.source, source),
-        ne(legalUpdates.status, "duplicate"),
-        match,
-        item.publishedOn
-          ? sql`(${legalUpdates.publishedOn} is null or abs(${legalUpdates.publishedOn} - ${item.publishedOn}::date) <= 31)`
-          : undefined
-      )
-    )
-    .limit(1);
-  return row?.source ?? null;
-}
-
 /**
  * Records one source's check and the items it found, in one transaction:
  * baseline items as "baseline", new items and revisions as
  * "pending_summary", and a new item another source already listed (same
- * crossSourceKey) as "duplicate". With dedupeByLinkOrCitation (Passim's
- * feed), a new item is also a duplicate when another source already stored
- * the same publication by its official link or citation (officialCopyOf).
- * Re-running is safe: an item already stored with the same text is skipped
- * by the unique index.
+ * crossSourceKey) as "duplicate". Re-running is safe: an item already
+ * stored with the same text is skipped by the unique index.
  */
 export async function recordSourceCheck(params: {
   runId: string;
@@ -175,7 +113,6 @@ export async function recordSourceCheck(params: {
   diff?: SourceDiff;
   notes?: string[];
   errorMessage?: string;
-  dedupeByLinkOrCitation?: boolean;
 }): Promise<{ baselined: number; newItems: number; revisedItems: number; duplicates: number }> {
   return withServiceContext(async (tx) => {
     const counts = { baselined: 0, newItems: 0, revisedItems: 0, duplicates: 0 };
@@ -199,13 +136,6 @@ export async function recordSourceCheck(params: {
         if (other) {
           status = "duplicate";
           statusReason = `Also listed by ${sourceLabel(other.source)}.`;
-        }
-      }
-      if (status === "pending_summary" && entry.kind === "new" && params.dedupeByLinkOrCitation) {
-        const other = await officialCopyOf(tx, params.source, item);
-        if (other) {
-          status = "duplicate";
-          statusReason = `Also listed by ${sourceLabel(other)} (same official link or citation).`;
         }
       }
       const inserted = await tx
@@ -341,30 +271,5 @@ export async function saveSummaryOutcome(id: string, outcome: SummaryOutcome): P
         updatedAt: new Date(),
       })
       .where(and(eq(legalUpdates.id, id), waiting));
-  });
-}
-
-// --- Passim library status ---------------------------------------------------
-
-/** Records the daily Passim library status (or the failure of that check). Global, service context only. */
-export async function recordPassimLibraryStatus(params: {
-  runId: string | null;
-  status: "ok" | "warning" | "failed";
-  latestDecisionDate?: string | null;
-  referenceFreshnessGrades?: Record<string, number> | null;
-  problemSources?: PassimProblemSource[];
-  summary?: Record<string, unknown> | null;
-  errorMessage?: string | null;
-}): Promise<void> {
-  await withServiceContext(async (tx) => {
-    await tx.insert(passimLibraryStatusChecks).values({
-      runId: params.runId,
-      status: params.status,
-      latestDecisionDate: params.latestDecisionDate ?? null,
-      referenceFreshnessGrades: params.referenceFreshnessGrades ?? null,
-      problemSources: params.problemSources ?? [],
-      summary: params.summary ?? null,
-      errorMessage: params.errorMessage ?? null,
-    });
   });
 }

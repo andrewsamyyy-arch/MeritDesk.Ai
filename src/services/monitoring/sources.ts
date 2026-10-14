@@ -17,7 +17,7 @@ import type { LegalUpdateSourceKey } from "./types";
 // EOIR sources come first so the Federal Register API's copy of a document
 // EOIR also lists is the one marked duplicate.
 
-export type SourceGroup = "eoir" | "federal_register" | "uscis" | "courts" | "passim";
+export type SourceGroup = "eoir" | "federal_register" | "uscis" | "courts";
 
 export type SourceDefinition = {
   key: LegalUpdateSourceKey;
@@ -222,26 +222,7 @@ export const SOURCES: readonly SourceDefinition[] = [
   },
 ];
 
-/**
- * Passim AI's update feed: not an official source but a third-party research
- * service's list of official publications (decisions, rules, agency guidance),
- * read with its get_regulatory_updates tool over MCP instead of a listing page
- * (src/services/monitoring/passim.ts). Checked after SOURCES, and only when
- * the deployment has Passim configured, so not in SOURCES. Its items link to
- * the official publication Passim names; a document read for a summary may
- * reach only the official sources' own document hosts. No home page is given:
- * the app has no verified Passim page to link.
- */
-export const PASSIM_SOURCE: SourceDefinition = {
-  key: "passim_regulatory_updates",
-  label: "Passim AI update feed (third-party list of official publications)",
-  group: "passim",
-  homeUrl: "",
-  indexHosts: [],
-  documentHosts: [...new Set(SOURCES.flatMap((s) => s.documentHosts))],
-};
-
-const BY_KEY = new Map<string, SourceDefinition>([...SOURCES, PASSIM_SOURCE].map((s) => [s.key, s]));
+const BY_KEY = new Map<string, SourceDefinition>(SOURCES.map((s) => [s.key, s]));
 
 export function getSource(key: string): SourceDefinition | null {
   return BY_KEY.get(key) ?? null;
@@ -256,9 +237,8 @@ export const SOURCE_GROUP_LABELS: Record<SourceGroup, string> = {
   federal_register: "Federal Register",
   uscis: "USCIS",
   courts: "Courts of appeals",
-  passim: "Passim AI feed",
 };
 
 export function sourceKeysInGroup(group: SourceGroup): LegalUpdateSourceKey[] {
-  return [...SOURCES, PASSIM_SOURCE].filter((s) => s.group === group).map((s) => s.key);
+  return SOURCES.filter((s) => s.group === group).map((s) => s.key);
 }

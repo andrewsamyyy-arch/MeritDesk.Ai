@@ -24,10 +24,7 @@ export type LegalUpdateSourceKey =
   | "ca8"
   | "ca9"
   | "ca10"
-  | "ca11"
-  // Passim AI's update feed (get_regulatory_updates), checked only when the
-  // deployment has Passim configured (src/services/monitoring/passim.ts).
-  | "passim_regulatory_updates";
+  | "ca11";
 
 /** The Type line of the skill's entry format, plus the two USCIS listings the platform adds. */
 export type LegalUpdateItemType =
@@ -40,10 +37,7 @@ export type LegalUpdateItemType =
   | "Federal Register"
   | "Court of appeals published opinion"
   | "USCIS form update"
-  | "USCIS Policy Manual update"
-  // Two kinds only Passim's feed lists (the official sources above have neither).
-  | "Supreme Court decision"
-  | "Other official publication";
+  | "USCIS Policy Manual update";
 
 /**
  * One item exactly as a source's listing gives it, before anything is

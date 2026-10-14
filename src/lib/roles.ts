@@ -33,14 +33,6 @@ export const PROFILE_CONFIRM_ROLES: readonly MembershipRole[] = ["owner_admin", 
  */
 export const FIRM_IDENTITY_EDIT_ROLES: readonly MembershipRole[] = ["owner_admin", "attorney"];
 
-/**
- * Roles that may turn Passim research on or off for the firm (the Firm
- * page). Turning it on lets skill runs send research requests, which can
- * carry case facts, to a third party, so it is the firm administrator's
- * decision alone (src/lib/passim/settings.ts).
- */
-export const PASSIM_SETTING_ROLES: readonly MembershipRole[] = ["owner_admin"];
-
 const MEMBERSHIP_ROLES: readonly MembershipRole[] = ["owner_admin", "attorney", "paralegal", "read_only"];
 
 export function isMembershipRole(value: unknown): value is MembershipRole {

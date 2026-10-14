@@ -60,10 +60,6 @@ export const AUDIT_ACTIONS = {
   legalUpdateReviewed: "legal_update.review",
   /** An owner/admin asked for a check of every legal-update source now (after.queued is false when one was already queued or running). */
   legalUpdateCheckRequested: "legal_update.check_requested",
-  /** An owner/admin turned Passim research on for the firm's skill runs (after.disclosureVersion: the text they accepted). */
-  passimResearchEnabled: "passim_research.enable",
-  /** An owner/admin turned Passim research off for the firm's skill runs. */
-  passimResearchDisabled: "passim_research.disable",
 } as const;
 
 export type AuditAction = (typeof AUDIT_ACTIONS)[keyof typeof AUDIT_ACTIONS];
@@ -94,8 +90,7 @@ export type AuditResourceType =
   | "matter"
   | "matter_party"
   | "legal_update"
-  | "legal_update_run"
-  | "passim_setting";
+  | "legal_update_run";
 
 export type AuditEvent = {
   tenantId: string;

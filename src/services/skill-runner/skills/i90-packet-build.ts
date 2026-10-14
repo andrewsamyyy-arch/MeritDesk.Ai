@@ -749,25 +749,6 @@ export const i90PacketBuild = defineSkill({
     "render_and_qa_docx",
     "load_qa_gate_skill_i90_packet_review",
   ],
-  // A USCIS form packet built from the regulations, the Policy Manual and the form instructions: Passim's
-  // statute, manual and form tools only.
-  passim: {
-    tools: [
-      "get_statute_by_citation",
-      "search_statutes",
-      "get_statute",
-      "find_in_statute",
-      "get_reference_by_citation",
-      "search_references",
-      "get_reference",
-      "find_in_reference",
-      "lookup_uscis_form",
-      "get_regulatory_updates",
-      "fetch",
-      "get_corpus_info",
-      "get_research_playbook",
-    ],
-  },
   // The documents are short, but the final report carries the whole I-90
   // answer table and the full i90-packet-review report, and a fill passes a
   // value for every field of the form in one turn.

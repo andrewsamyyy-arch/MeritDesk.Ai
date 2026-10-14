@@ -362,8 +362,6 @@ export const asylumFeeProofPacket = defineSkill({
     return [...new Set(flags)];
   },
   tools: ["build_fee_packet", "render_and_qa_docx"],
-  // Built from the payment receipt and the firm's own script: it cites no law, so no Passim research.
-  passim: false,
   maxIterations: 16,
   needsNote: true,
   notePlaceholder:

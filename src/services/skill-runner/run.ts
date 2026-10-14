@@ -40,16 +40,6 @@ import {
   type PreparedDocumentInput,
 } from "./document-input";
 import type { VerificationLogEntry } from "./verification-log";
-import { readPassimConfig } from "@/services/passim/config";
-import { loadPassimEnabled } from "@/lib/passim/settings";
-import {
-  buildPassimRequestParts,
-  countPassimToolCalls,
-  MCP_CONNECTOR_BETA,
-  PassimCallRecorder,
-  passimToolsForSkill,
-  type PassimRunConnection,
-} from "./passim";
 import { getBoss } from "@/services/queue/boss";
 import {
   SKILL_RUN_JOB_EXPIRE_SECONDS,
@@ -144,24 +134,6 @@ const RESERVED_TOOL_IMAGE_SLOTS = 10;
 const FEW_IMAGES_ANY_SIZE = 20;
 const MAX_IMAGES_PER_REQUEST = 600;
 const MAX_TOOL_IMAGES_PER_RUN = 60;
-
-/**
- * input_snapshot.passim: whether the run may use Passim research, decided
- * when it is queued. "on" needs all three: the deployment has Passim
- * configured, the firm turned it on (Firm page), and the skill uses it. The
- * run checks the configuration and the firm's setting again when it starts
- * (processSkillRun), so turning Passim off reaches runs already queued.
- */
-export type PassimRunSnapshot = {
-  enabled: boolean;
-  reason: "on" | "not_configured" | "firm_off" | "skill_opts_out";
-};
-
-function readPassimRunSnapshot(value: unknown): PassimRunSnapshot | null {
-  if (!value || typeof value !== "object") return null;
-  const v = value as Partial<PassimRunSnapshot>;
-  return typeof v.enabled === "boolean" && typeof v.reason === "string" ? (v as PassimRunSnapshot) : null;
-}
 
 /**
  * A request the user can fix or that is simply not allowed right now (a
@@ -274,16 +246,6 @@ export async function enqueueSkillRun(params: {
     // Published legal updates routed to this skill (src/services/monitoring/skill-runs.ts),
     // kept with the run like the firm identity, so a run and its prompt see the same items.
     const legalUpdates = await loadRecentLegalUpdatesForSkill(tenantId, skillName, { tx });
-    // Whether this run may use Passim research (see PassimRunSnapshot). The
-    // firm's setting is read only on a deployment with Passim configured.
-    const passim: PassimRunSnapshot =
-      readPassimConfig() === null
-        ? { enabled: false, reason: "not_configured" }
-        : passimToolsForSkill(getSkillModule(skillName)).length === 0
-          ? { enabled: false, reason: "skill_opts_out" }
-          : (await loadPassimEnabled(tx, tenantId))
-            ? { enabled: true, reason: "on" }
-            : { enabled: false, reason: "firm_off" };
 
     const [run] = await tx
       .insert(skillRuns)
@@ -301,7 +263,6 @@ export async function enqueueSkillRun(params: {
           requesterRole,
           firmIdentity,
           legalUpdates,
-          passim,
           ...(retryOfRunId ? { retryOfRunId } : {}),
         },
         requestedBy,
@@ -322,8 +283,6 @@ export async function enqueueSkillRun(params: {
         retryOfRunId: retryOfRunId ?? null,
         // Whether a case note came with the request; never the note itself.
         attorneyNoteProvided: Boolean(attorneyNote),
-        // Whether the run was queued with Passim research on (its queries can carry case facts).
-        passimEnabled: passim.enabled,
       },
     });
 
@@ -461,7 +420,7 @@ export async function processSkillRun(skillRunId: string, tenantId: string): Pro
   if (!run) return;
 
   // Filled in by executeSkillLoop as it goes; recorded whether the run completes or fails.
-  const audit: RunAudit = { documentInput: null, modelRun: null, verificationLog: [], passimRun: null };
+  const audit: RunAudit = { documentInput: null, modelRun: null, verificationLog: [] };
   // A run queued before firm identities existed has none in its snapshot; it
   // gets the current one, recorded with its outcome.
   let lateFirmIdentity: FirmIdentitySnapshot | null = null;
@@ -475,7 +434,6 @@ export async function processSkillRun(skillRunId: string, tenantId: string): Pro
     workerImage: process.env.FLY_IMAGE_REF ?? null,
     ...(audit.documentInput ? { documentInput: audit.documentInput } : {}),
     ...(audit.modelRun ? { modelRun: audit.modelRun } : {}),
-    ...(audit.passimRun ? { passimRun: audit.passimRun } : {}),
   });
 
   try {
@@ -504,7 +462,6 @@ export async function processSkillRun(skillRunId: string, tenantId: string): Pro
         attorneyNote?: string | null;
         firmIdentity?: unknown;
         legalUpdates?: unknown;
-        passim?: unknown;
       };
       let practiceProfileMarkdown: string | null = null;
       if (inputSnapshot.practiceProfileVersionId) {
@@ -524,22 +481,6 @@ export async function processSkillRun(skillRunId: string, tenantId: string): Pro
       if (firmIdentity === undefined) {
         firmIdentity = lateFirmIdentity = await loadFirmIdentitySnapshot(tx, tenantId);
       }
-
-      // Passim only when the run was queued with it on and it still is: the
-      // deployment still has it configured and the firm has not turned it off
-      // since. A run queued before Passim existed has no snapshot and runs
-      // without it. The token stays in the connection, never in the record.
-      const queuedWithPassim = readPassimRunSnapshot(inputSnapshot.passim)?.enabled ?? false;
-      const passimConfig = queuedWithPassim ? readPassimConfig() : null;
-      const passimTools = queuedWithPassim ? passimToolsForSkill(getSkillModule(skillDef.name)) : [];
-      let passim: PassimRunConnection | null = null;
-      let passimReason: PassimRunAudit["reason"] = queuedWithPassim ? "on" : "off_when_queued";
-      if (queuedWithPassim && !passimConfig) passimReason = "not_configured_at_start";
-      else if (queuedWithPassim && passimTools.length === 0) passimReason = "skill_opts_out";
-      else if (queuedWithPassim && !(await loadPassimEnabled(tx, tenantId))) passimReason = "firm_turned_off";
-      else if (queuedWithPassim && passimConfig) passim = { config: passimConfig, tools: passimTools };
-      audit.passimRun = { used: passim !== null, reason: passimReason, tools: passim ? [...passim.tools] : [] };
-
       return {
         skillDef,
         matter,
@@ -551,7 +492,6 @@ export async function processSkillRun(skillRunId: string, tenantId: string): Pro
         requesterRole: readRequesterRole(run.inputSnapshot),
         // Null for a run queued before the legal-update monitor existed: its prompt is unchanged.
         recentLegalUpdates: readRecentLegalUpdatesSnapshot(inputSnapshot.legalUpdates),
-        passim,
       };
     });
 
@@ -571,7 +511,6 @@ export async function processSkillRun(skillRunId: string, tenantId: string): Pro
       matterDocuments: inputs.matterDocuments,
       attorneyNote: inputs.attorneyNote ?? undefined,
       requesterRole: inputs.requesterRole,
-      passim: inputs.passim,
       audit,
     });
 
@@ -678,17 +617,7 @@ type ModelRunAudit = {
     cacheCreationInputTokens: number;
     webSearchRequests: number;
     webFetchRequests: number;
-    /** mcp_tool_use blocks for Passim in the responses kept or discarded (each is a request Anthropic sent to Passim). */
-    passimToolCalls: number;
   };
-};
-
-/** Whether the run used Passim, and why not when it did not. Stored as input_snapshot.passimRun; never holds the token. */
-export type PassimRunAudit = {
-  used: boolean;
-  reason: "on" | "off_when_queued" | "not_configured_at_start" | "skill_opts_out" | "firm_turned_off";
-  /** The Passim tools enabled for the run (empty when unused). */
-  tools: string[];
 };
 
 /** What a run records about itself beyond the enqueue-time snapshot. */
@@ -696,13 +625,8 @@ export type RunAudit = {
   /** How each matter document reached the model (stored as input_snapshot.documentInput). */
   documentInput: DocumentInventoryEntry[] | null;
   modelRun: ModelRunAudit | null;
-  /**
-   * Every URL fetched or returned by a search, and every Passim call with the
-   * authorities it returned, written by the app (stored as skill_runs.verification_log).
-   */
+  /** Every URL fetched or returned by a search, written by the app (stored as skill_runs.verification_log). */
   verificationLog: VerificationLogEntry[];
-  /** Set when the run loads its inputs; absent in tests that call executeSkillLoop directly. */
-  passimRun?: PassimRunAudit | null;
 };
 
 /** messages.countTokens over a set of user-content blocks; null if counting fails (estimates are used instead). */
@@ -783,14 +707,11 @@ function emptyModelAudit(maxTokens: number): ModelRunAudit {
       cacheCreationInputTokens: 0,
       webSearchRequests: 0,
       webFetchRequests: 0,
-      passimToolCalls: 0,
     },
   };
 }
 
 function recordResponse(audit: ModelRunAudit, response: BetaMessage): void {
-  // Every response, kept or discarded: each Passim call in it was a request to Passim.
-  audit.usage.passimToolCalls += countPassimToolCalls(response.content);
   audit.requests += 1;
   if (!audit.servedBy.includes(response.model)) audit.servedBy.push(response.model);
   if ((response.usage.iterations ?? []).some((it) => it.type === "fallback_message")) audit.fallbackUsed = true;
@@ -850,17 +771,9 @@ class RequestTooLargeError extends Error {
   }
 }
 
-/** Whether the skill's tools leave bulky content (page images, fetched PDFs, Passim results) in every later request. */
-function growsRequests(usesImageTools: boolean, serverTools: { name: string }[], usesPassim: boolean): boolean {
-  return usesImageTools || usesPassim || serverTools.some((t) => t.name === "web_fetch");
-}
-
-/** An error whose message would carry the Passim token (never expected; checked so it can never be logged or stored). */
-function withoutSecret(err: unknown, secret: string | null): unknown {
-  if (!secret || !(err instanceof Error) || !err.message.includes(secret)) return err;
-  const scrubbed = new Error(err.message.split(secret).join("[PASSIM_MCP_TOKEN]"));
-  scrubbed.name = err.name;
-  return scrubbed;
+/** Whether the skill's tools leave bulky content (page images, fetched PDFs) in every later request. */
+function growsRequests(usesImageTools: boolean, serverTools: { name: string }[]): boolean {
+  return usesImageTools || serverTools.some((t) => t.name === "web_fetch");
 }
 
 /** A streamed tool input the SDK could not parse as JSON (not an API error): safe to re-send the same turn. */
@@ -976,12 +889,6 @@ export async function executeSkillLoop(
     attorneyNote?: string;
     /** input_snapshot.requesterRole; null or absent: generators embed no signature image. */
     requesterRole?: MembershipRole | null;
-    /**
-     * Passim through the MCP connector (./passim.ts), when the deployment has
-     * it configured, the firm has it on and the skill uses it; null or absent:
-     * the run is exactly as without Passim.
-     */
-    passim?: PassimRunConnection | null;
     audit: RunAudit;
   },
   deps: SkillLoopDeps = {}
@@ -999,8 +906,6 @@ export async function executeSkillLoop(
 
   const referenceFiles = await referencesForRun(params);
   const skillTools = getSkillTools(params.skillName);
-  const passim = params.passim && params.passim.tools.length > 0 ? params.passim : null;
-  const passimParts = passim ? buildPassimRequestParts(passim) : null;
 
   // eager_input_streaming: tool inputs (a whole brief for generate_document,
   // a long report for submit_report) stream as they are generated instead
@@ -1018,19 +923,11 @@ export async function executeSkillLoop(
     submitReportTool,
     ...Object.values(skillTools).map((t): Anthropic.Beta.BetaTool => ({ ...t.definition, eager_input_streaming: true })),
     ...buildServerToolDefinitions(serverTools),
-    // Passim's allowlisted toolset, last, so the tools array (and the cached
-    // prefix) of a run without Passim is exactly what it was.
-    ...(passimParts ? [passimParts.toolset] : []),
   ];
 
   const webSearch = serverTools.find((t) => t.name === "web_search") ?? null;
   const webFetch = serverTools.find((t) => t.name === "web_fetch") ?? null;
-  const runtimeNotes = buildRuntimeNotes({
-    toolNames: Object.keys(skillTools),
-    webSearch,
-    webFetch,
-    passim: passim ? { tools: passim.tools } : null,
-  });
+  const runtimeNotes = buildRuntimeNotes({ toolNames: Object.keys(skillTools), webSearch, webFetch });
 
   // Prompt caching: one explicit breakpoint on the system prompt (tools +
   // system, the large stable prefix), one on the first user message
@@ -1040,7 +937,7 @@ export async function executeSkillLoop(
   // run longer than 5 minutes (a cache entry's lifetime counts from the
   // start of the request), so they use the 1-hour TTL. One TTL for all three
   // keeps the longer-before-shorter ordering rule trivially satisfied.
-  const longTurns = skill.kind !== "review" || serverTools.length > 0 || passim !== null || maxTokens > DEFAULT_MAX_TOKENS;
+  const longTurns = skill.kind !== "review" || serverTools.length > 0 || maxTokens > DEFAULT_MAX_TOKENS;
   const cacheControl: Anthropic.Beta.BetaCacheControlEphemeral = { type: "ephemeral", ttl: longTurns ? "1h" : "5m" };
   const system: Anthropic.Beta.BetaTextBlockParam[] = [
     {
@@ -1071,13 +968,12 @@ export async function executeSkillLoop(
     requestBytes: { limit: REQUEST_TOOL_LIMIT_BYTES, used: 0 },
   };
   const recorder = new ServerToolSourceRecorder(ctx.verificationLog);
-  const passimRecorder = passim ? new PassimCallRecorder(ctx.verificationLog, passim.config.readerHosts) : null;
   const modelAudit = emptyModelAudit(maxTokens);
   params.audit.modelRun = modelAudit;
 
   const usesImageTools = skill.tools.some((key) => IMAGE_RETURNING_TOOL_KEYS.includes(key));
   const reservedToolImageSlots = usesImageTools ? RESERVED_TOOL_IMAGE_SLOTS : 0;
-  const maxNativeBase64Bytes = growsRequests(usesImageTools, serverTools, passim !== null)
+  const maxNativeBase64Bytes = growsRequests(usesImageTools, serverTools)
     ? ATTACHMENT_BYTES_WITH_GROWING_TOOLS
     : DEFAULT_MAX_NATIVE_BASE64_BYTES;
   let documentInput = await prepareDocumentInput(params.matterDocuments, {
@@ -1105,9 +1001,6 @@ export async function executeSkillLoop(
   });
   const messages: BetaMessageParam[] = [firstMessage(documentInput)];
 
-  // With Passim, the MCP connector's beta and its server definition (with
-  // the bearer token, which only ever goes to the Anthropic API) join every
-  // request; the toolset is in `tools` above.
   const turnRequest = (): TurnRequest => ({
     model: MODEL,
     max_tokens: maxTokens,
@@ -1117,14 +1010,12 @@ export async function executeSkillLoop(
     thinking: { type: "adaptive" },
     output_config: { effort: EFFORT },
     cache_control: cacheControl,
-    betas: passimParts ? [REFUSAL_FALLBACK_BETA, MCP_CONNECTOR_BETA] : [REFUSAL_FALLBACK_BETA],
-    ...(passimParts ? { mcp_servers: [passimParts.server] } : {}),
+    betas: [REFUSAL_FALLBACK_BETA],
     fallbacks: "default",
     stream: true,
   });
 
-  // Size of the request as it would be sent now (the JSON body): everything
-  // resent with it, Passim's mcp_tool_use / mcp_tool_result blocks included.
+  // Size of the request as it would be sent now (the JSON body).
   const requestBytes = (): number => Buffer.byteLength(JSON.stringify(turnRequest()), "utf8");
 
   // A turn whose streamed tool input could not be parsed at all has no
@@ -1142,9 +1033,7 @@ export async function executeSkillLoop(
         if (err instanceof Anthropic.APIError && err.status === 413) {
           throw new RequestTooLargeError(params.skillName, size, true);
         }
-        if (!isUnparseableToolInput(err) || attempt >= MAX_UNPARSEABLE_TOOL_INPUT_RETRIES) {
-          throw withoutSecret(err, passim?.config.token ?? null);
-        }
+        if (!isUnparseableToolInput(err) || attempt >= MAX_UNPARSEABLE_TOOL_INPUT_RETRIES) throw err;
         // Never log the error itself: its message ends with the partial tool input (case content).
         console.warn(`${params.skillName}: a streamed tool input was not parseable JSON; re-sending the turn: ${describeErrorForLog(err)}`);
       }
@@ -1192,14 +1081,6 @@ export async function executeSkillLoop(
         // A first request too large for the API is the same situation.
         const attachedNatively = documentInput.inventory.some((e) => e.disposition === "pdf" || e.disposition === "image");
         const rejectedFiles = err instanceof Anthropic.BadRequestError || err instanceof RequestTooLargeError;
-        // A 400 about the MCP connector (Passim unreachable, its token refused)
-        // is not about the files: say what failed instead of retrying as text.
-        if (passim && err instanceof Anthropic.BadRequestError && /\bmcp\b/i.test(err.message)) {
-          throw new Error(
-            `${params.skillName}: the Anthropic API could not use the Passim MCP server (${err.message.slice(0, 300)}). ` +
-              "Use Retry later; an owner/admin can turn Passim research off on the Firm page in the meantime."
-          );
-        }
         if (iteration > 0 || !rejectedFiles || !attachedNatively) throw err;
         console.warn(`${params.skillName}: first request rejected with files attached; retrying with extracted text only:`, err.message);
         documentInput = await prepareDocumentInput(params.matterDocuments, {
@@ -1225,8 +1106,6 @@ export async function executeSkillLoop(
       }
 
       if (response.stop_reason === "max_tokens") {
-        // Passim calls in the dropped turn already reached Passim: logged as discarded.
-        passimRecorder?.record(response.content, new Date(), { discardedTurn: true });
         truncations += 1;
         if (truncations > MAX_TRUNCATION_RETRIES) {
           throw new Error(
@@ -1264,7 +1143,6 @@ export async function executeSkillLoop(
         // and ask for the report with what the model already had; while a
         // server tool call is pending no user text is allowed, so then the
         // same request is sent again.
-        passimRecorder?.record(response.content, new Date(), { discardedTurn: true });
         contextOverflows += 1;
         wrapUp = true;
         if (contextOverflows > MAX_CONTEXT_OVERFLOW_RETRIES) {
@@ -1290,12 +1168,9 @@ export async function executeSkillLoop(
         continue;
       }
 
-      // Every URL the web tools returned in this turn, and every Passim call
-      // with the authorities it returned, goes to the verification log,
-      // written by the app, whatever the model says later.
-      const receivedAt = new Date();
-      recorder.record(response.content, receivedAt);
-      passimRecorder?.record(response.content, receivedAt);
+      // Every URL the web tools returned in this turn goes to the
+      // verification log, written by the app, whatever the model says later.
+      recorder.record(response.content, new Date());
       const content = sanitizeFallbackContent(response.content);
       const pendingServerTool = hasPendingServerToolUse(content);
 

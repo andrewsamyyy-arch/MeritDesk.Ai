@@ -9,8 +9,7 @@ import {
   type RecentLegalUpdatesSnapshot,
 } from "./prompt-section";
 import { effectiveDate } from "./sql";
-import { passimExcerptIsDerived } from "./parse/passim";
-import { PASSIM_SOURCE, sourceLabel } from "./sources";
+import { sourceLabel } from "./sources";
 import type { AffectedSkillBasis, DocumentQuote, LegalUpdateAnalysis } from "./types";
 
 // The skill runner's side of the legal-update monitor: which published
@@ -70,10 +69,6 @@ export async function loadRecentLegalUpdatesForSkill(
       documentQuotes: Array.isArray(row.documentQuotes) ? (row.documentQuotes as DocumentQuote[]) : [],
       summary: row.aiSummary ?? "",
       matchedBecause: bases.filter((b) => b.skill === skillName).map((b) => b.basis),
-      // Only Passim's items carry these, so an official source's item renders as before.
-      ...(row.source === PASSIM_SOURCE.key
-        ? { viaPassim: true, excerptIsSourceText: !passimExcerptIsDerived(row.listingFacts) }
-        : {}),
     };
   });
   return { skillName, windowDays, capturedAt: now.toISOString(), items };

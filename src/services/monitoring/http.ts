@@ -10,7 +10,7 @@ import crypto from "node:crypto";
 // the monitor is; the monitor checks each source about once a week.
 
 export const MONITOR_USER_AGENT =
-  "ImmigrationPracticePlatform-LegalUpdateMonitor/1.0 (daily check of official immigration law sources)";
+  "ImmigrationPracticePlatform-LegalUpdateMonitor/1.0 (weekly check of official immigration law sources)";
 
 const MAX_REDIRECTS = 5;
 const DEFAULT_TIMEOUT_MS = 30_000;

@@ -2,14 +2,7 @@
 
 import { revalidatePath } from "next/cache";
 import type { z } from "zod";
-import {
-  FIRM_IDENTITY_EDIT_ROLES,
-  ForbiddenRoleError,
-  PASSIM_SETTING_ROLES,
-  getCurrentTenant,
-  requireRole,
-} from "@/lib/tenant";
-import { PassimSettingRequestError, setPassimEnabled, type PassimSettingView } from "@/lib/passim/settings";
+import { FIRM_IDENTITY_EDIT_ROLES, ForbiddenRoleError, getCurrentTenant, requireRole } from "@/lib/tenant";
 import {
   SIGNATURE_MAX_BYTES,
   firmAttorneyInputSchema,
@@ -29,13 +22,11 @@ import {
 } from "@/lib/firm-identity/service";
 import { SIGNATURE_PREVIEW_URL_EXPIRES_SECONDS } from "@/lib/s3";
 
-// Every firm identity action here changes what the app prints on documents
-// as the firm's letterhead and under an attorney's name and signature, so
-// each one checks FIRM_IDENTITY_EDIT_ROLES (owner/admin, attorney) itself;
-// the Passim research setting at the end is owner/admin only
-// (PASSIM_SETTING_ROLES). Each validates its browser-supplied input and
-// returns expected refusals as { ok: false } rather than throwing them. The
-// service layer audits every change.
+// Every action here changes what the app prints on documents as the firm's
+// letterhead and under an attorney's name and signature, so each one checks
+// FIRM_IDENTITY_EDIT_ROLES (owner/admin, attorney) itself, validates its
+// browser-supplied input, and returns expected refusals as { ok: false }
+// rather than throwing them. The service layer audits every change.
 
 type ActionResult<T> = ({ ok: true } & T) | { ok: false; error: string };
 
@@ -55,7 +46,7 @@ async function run<T>(fn: () => Promise<ActionResult<T>>): Promise<ActionResult<
   try {
     return await fn();
   } catch (err) {
-    if (err instanceof FirmIdentityRequestError || err instanceof ForbiddenRoleError || err instanceof PassimSettingRequestError) {
+    if (err instanceof FirmIdentityRequestError || err instanceof ForbiddenRoleError) {
       return { ok: false, error: err.message };
     }
     throw err;
@@ -158,30 +149,5 @@ export async function previewFirmSignatureAction(
     if (!id) return { ok: false, error: "That roster entry was not found." };
     const url = await issueFirmSignaturePreviewUrl(tenantId, userId, id);
     return { ok: true, url, expiresInSeconds: SIGNATURE_PREVIEW_URL_EXPIRES_SECONDS };
-  });
-}
-
-/**
- * Turns Passim research on or off for the firm: owner/admin only
- * (PASSIM_SETTING_ROLES), since it decides whether skill runs send research
- * requests, which can carry case facts, to a third party. Turning it on
- * requires the disclosure version the page showed and the user accepted
- * (`acceptedDisclosureVersion`). The service audits the change.
- */
-export async function setPassimEnabledAction(input: unknown): Promise<ActionResult<{ setting: PassimSettingView }>> {
-  return run<{ setting: PassimSettingView }>(async () => {
-    const { tenant, membership, userId } = await getCurrentTenant();
-    requireRole(membership, PASSIM_SETTING_ROLES, "turn Passim research on or off");
-    const value = input && typeof input === "object" ? (input as Record<string, unknown>) : {};
-    if (typeof value.enabled !== "boolean") return { ok: false, error: "Choose on or off." };
-    const accepted = typeof value.acceptedDisclosureVersion === "string" ? value.acceptedDisclosureVersion : null;
-    const setting = await setPassimEnabled({
-      tenantId: tenant.id,
-      userId,
-      enabled: value.enabled,
-      acceptedDisclosureVersion: accepted,
-    });
-    revalidatePath("/firm");
-    return { ok: true, setting };
   });
 }

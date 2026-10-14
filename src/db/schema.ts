@@ -402,7 +402,7 @@ export const legalUpdateStatusEnum = pgEnum("legal_update_status", [
   "duplicate",
 ]);
 
-/** One check of every source: the daily schedule or an owner/admin's "Check now". */
+/** One check of every source: the weekly schedule or an owner/admin's "Check now". */
 export const legalUpdateRuns = pgTable("legal_update_runs", {
   id: uuid("id").primaryKey().defaultRandom(),
   trigger: text("trigger").notNull(), // schedule | manual
@@ -507,73 +507,6 @@ export const legalUpdateReviews = pgTable("legal_update_reviews", {
 }, (t) => ({
   tenantIdx: index("legal_update_reviews_tenant_idx").on(t.tenantId),
   tenantItemIdx: uniqueIndex("legal_update_reviews_tenant_item_idx").on(t.tenantId, t.legalUpdateId),
-}));
-
-// ---------------------------------------------------------------------------
-// Passim AI (src/services/passim/): a third-party U.S. immigration-law
-// research service reached live as a remote MCP server, never mirrored here.
-// tenant_passim_settings is tenant data (tenant_isolation, like
-// firm_identities); passim_library_status_checks is global and written only by
-// the legal-update monitor, like legal_update_runs (migration 0007).
-// ---------------------------------------------------------------------------
-
-/**
- * A firm's opt-in to Passim research in its skill runs. Research queries can
- * carry case facts, which makes Passim a processor of the firm's client data,
- * so it is off until an owner/admin turns it on (src/lib/passim/settings.ts,
- * audited). No row means off. A separate table rather than a firm_identities
- * column: that row needs a legal name and is edited by attorneys too, and it
- * renders into every prompt; this is an owner/admin decision about where
- * client data goes.
- */
-export const tenantPassimSettings = pgTable("tenant_passim_settings", {
-  id: uuid("id").primaryKey().defaultRandom(),
-  tenantId: uuid("tenant_id").notNull().references(() => tenants.id, { onDelete: "cascade" }),
-  enabled: boolean("enabled").notNull().default(false),
-  // PASSIM_DISCLOSURE_VERSION (src/lib/passim/disclosure.ts) of the text shown when the setting last changed.
-  disclosureVersion: text("disclosure_version").notNull(),
-  updatedBy: text("updated_by").notNull(), // Clerk user id
-  // When it was last turned on; kept when it is turned off, so the page can say since when it ran.
-  enabledAt: timestamp("enabled_at", { withTimezone: true }),
-  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
-  updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
-}, (t) => ({
-  // One setting per tenant.
-  tenantIdx: uniqueIndex("tenant_passim_settings_tenant_idx").on(t.tenantId),
-}));
-
-/** One source the Passim library status lists as failed, stale or behind (as Passim reports it). */
-export type PassimProblemSource = {
-  section: string; // case_sources | reference_sources | statutes | uscis_policy | ...
-  code: string;
-  name: string;
-  grade: string; // Passim's freshness grade or status, verbatim
-  reason: string | null;
-  lastSuccessfulAt: string | null;
-  officialUrl: string | null;
-};
-
-/**
- * Passim's library status as its get_corpus_info tool reported it, recorded
- * once per legal-update check (daily), or the failure of that check. Shown on
- * /updates as "Library status".
- */
-export const passimLibraryStatusChecks = pgTable("passim_library_status_checks", {
-  id: uuid("id").primaryKey().defaultRandom(),
-  runId: uuid("run_id").references(() => legalUpdateRuns.id, { onDelete: "set null" }),
-  // ok | warning (Passim reports failed or stale sources) | failed (the check itself failed)
-  status: text("status").notNull(),
-  checkedAt: timestamp("checked_at", { withTimezone: true }).notNull().defaultNow(),
-  // The newest decision date across Passim's case sources, as it states it (YYYY-MM-DD).
-  latestDecisionDate: text("latest_decision_date"),
-  // Reference sources by freshness grade ({ current: 62, aging: 4, failed: 2, ... }), as reported.
-  referenceFreshnessGrades: jsonb("reference_freshness_grades").$type<Record<string, number>>(),
-  problemSources: jsonb("problem_sources").$type<PassimProblemSource[]>().notNull().default(sql`'[]'::jsonb`),
-  // Other figures from the same response (source counts, Visa Bulletin month, USCIS Policy Manual currency).
-  summary: jsonb("summary"),
-  errorMessage: text("error_message"),
-}, (t) => ({
-  checkedAtIdx: index("passim_library_status_checks_checked_at_idx").on(t.checkedAt),
 }));
 
 // ---------------------------------------------------------------------------
