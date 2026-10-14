@@ -119,6 +119,8 @@ export const asylumInterviewPrepReview = defineSkill({
   // already reaches the model as pages. The key reserves matter image slots
   // (run.ts).
   tools: ["render_and_qa_docx"],
+  // The skill bars research outside the record (its fix rule and D18), so no Passim research.
+  passim: false,
   needsNote: true,
   notePlaceholder:
     "Case note for Run asylum interview prep review (optional): which uploaded file is the draft question set; whether it is a generic reusable template or adapted to this client; whether this is an affirmative Asylum Office case; and whether the firm uses the two-version format (a counsel version plus a separate client practice guide).",

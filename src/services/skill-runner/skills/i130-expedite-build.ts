@@ -148,6 +148,24 @@ export const i130ExpediteBuild = defineSkill({
   // script, so its fetched text may not carry the times; the check then
   // comes back unconfirmed in the verification log item.
   tools: ["fetch_uscis_page", "generate_docx_i130", "render_and_qa_docx"],
+  // The expedite request rests on USCIS guidance and forms, not case law: Passim's statute, manual and form tools only.
+  passim: {
+    tools: [
+      "get_statute_by_citation",
+      "search_statutes",
+      "get_statute",
+      "find_in_statute",
+      "get_reference_by_citation",
+      "search_references",
+      "get_reference",
+      "find_in_reference",
+      "lookup_uscis_form",
+      "get_regulatory_updates",
+      "fetch",
+      "get_corpus_info",
+      "get_research_playbook",
+    ],
+  },
   // A drafting skill (docs/ADDING_A_SKILL.md 2.5): the live checks, then
   // draft, render, fix, render and submit.
   maxIterations: 16,

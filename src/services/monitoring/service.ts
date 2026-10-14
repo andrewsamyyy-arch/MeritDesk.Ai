@@ -1,7 +1,7 @@
 import "server-only";
 import { and, desc, eq, gte, inArray, isNull, notExists, sql, type SQL } from "drizzle-orm";
 import { withTenantContext } from "@/db/client";
-import { legalUpdateReviews, legalUpdateRuns, legalUpdates, legalUpdateSourceChecks } from "@/db/schema";
+import { legalUpdateReviews, legalUpdateRuns, legalUpdates, legalUpdateSourceChecks, passimLibraryStatusChecks } from "@/db/schema";
 import { AUDIT_ACTIONS, recordAuditEvent } from "@/lib/audit/service";
 import type { MembershipRole } from "@/lib/tenant";
 import { enqueueLegalUpdateCheck } from "@/services/queue/monitoring-jobs";
@@ -17,7 +17,7 @@ import type { DocumentQuote, LegalUpdateAnalysis } from "./types";
 
 /** Who may mark an item reviewed: the firm's lawyers and administrators. */
 export const LEGAL_UPDATE_REVIEW_ROLES: readonly MembershipRole[] = ["owner_admin", "attorney"];
-/** Who may start a check of every source outside the Monday schedule. */
+/** Who may start a check of every source outside the daily schedule. */
 export const LEGAL_UPDATE_CHECK_ROLES: readonly MembershipRole[] = ["owner_admin"];
 
 export const REVIEW_NOTE_MAX_CHARS = 4000;
@@ -228,6 +228,31 @@ export async function getLegalUpdateMonitorStatus(tenantId: string): Promise<Mon
       lastRun: runs[0] ?? null,
       lastCompletedRun: runs.find((r) => r.status === "completed") ?? null,
       sources,
+    };
+  });
+}
+
+export type PassimLibraryStatusView = {
+  /** The newest library status check (ok, warning or failed); null before the first. */
+  latest: (typeof passimLibraryStatusChecks.$inferSelect) | null;
+  /** The newest check that read the status (ok or warning), for the figures when the latest failed. */
+  lastRead: (typeof passimLibraryStatusChecks.$inferSelect) | null;
+  /** No check recorded in the last LIBRARY_STATUS_STALE_HOURS: the daily check did not run or did not finish. */
+  overdue: boolean;
+};
+
+/** A library status older than this means the daily check did not record one. */
+export const LIBRARY_STATUS_STALE_HOURS = 36;
+
+/** Passim's library status as the daily check last recorded it, for the Library status panel on /updates. */
+export async function getPassimLibraryStatus(tenantId: string): Promise<PassimLibraryStatusView> {
+  return withTenantContext(tenantId, async (tx) => {
+    const rows = await tx.select().from(passimLibraryStatusChecks).orderBy(desc(passimLibraryStatusChecks.checkedAt)).limit(10);
+    const latest = rows[0] ?? null;
+    return {
+      latest,
+      lastRead: rows.find((r) => r.status !== "failed") ?? null,
+      overdue: !latest || Date.now() - latest.checkedAt.getTime() > LIBRARY_STATUS_STALE_HOURS * 60 * 60 * 1000,
     };
   });
 }

@@ -100,6 +100,8 @@ export const declarationDraft = defineSkill({
   // claim-evaluation if it's been run)"; that result exists only as the
   // earlier run's report on the matter.
   tools: ["read_prior_skill_reports", "generate_document", "render_and_qa_docx"],
+  // Organizes only what the client said and cites no law: no Passim research, so no case facts go to it.
+  passim: false,
   maxTokens: 128_000,
   // The drafting budget plus the read of the earlier reports.
   maxIterations: 18,

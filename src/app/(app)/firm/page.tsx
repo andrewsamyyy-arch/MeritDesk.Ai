@@ -1,15 +1,29 @@
-import { FIRM_IDENTITY_EDIT_ROLES, getCurrentTenant, hasRole } from "@/lib/tenant";
+import { FIRM_IDENTITY_EDIT_ROLES, PASSIM_SETTING_ROLES, getCurrentTenant, hasRole } from "@/lib/tenant";
 import { getFirmIdentityPageData } from "@/lib/firm-identity/service";
+import { getPassimSettingView } from "@/lib/passim/settings";
+import { isPassimConfigured } from "@/services/passim/config";
 import { missingFirmIdentityFields } from "@/lib/firm-identity/schema";
 import { FirmIdentityForm } from "./FirmIdentityForm";
 import { AttorneyRoster } from "./AttorneyRoster";
+import { PassimSettingsPanel } from "./PassimSettingsPanel";
+
+function formatUtc(date: Date): string {
+  return `${date.toLocaleString("en-US", { timeZone: "UTC", dateStyle: "medium", timeStyle: "short" })} UTC`;
+}
 
 export default async function FirmPage() {
   const { tenant, membership } = await getCurrentTenant();
   // The actions check the role too; this only hides controls the role cannot use.
   const canEdit = hasRole(membership, FIRM_IDENTITY_EDIT_ROLES);
-  const { identity, attorneys } = await getFirmIdentityPageData(tenant.id);
+  const passimConfigured = isPassimConfigured();
+  const [{ identity, attorneys }, passim] = await Promise.all([
+    getFirmIdentityPageData(tenant.id),
+    passimConfigured ? getPassimSettingView(tenant.id) : Promise.resolve(null),
+  ]);
   const missing = missingFirmIdentityFields({ firm: identity, attorneys });
+  const passimLastChange = passim?.updatedAt
+    ? `Turned ${passim.enabled ? "on" : "off"} ${formatUtc(passim.updatedAt)}.`
+    : null;
 
   return (
     <div className="mx-auto flex max-w-3xl flex-col gap-8">
@@ -37,6 +51,15 @@ export default async function FirmPage() {
 
       <FirmIdentityForm initialIdentity={identity} canEdit={canEdit} />
       <AttorneyRoster attorneys={attorneys} canEdit={canEdit} />
+      {/* Only on a deployment with Passim configured; without it the page is as it was. */}
+      {passim && (
+        <PassimSettingsPanel
+          configured={passimConfigured}
+          initialEnabled={passim.enabled}
+          lastChange={passimLastChange}
+          canEdit={hasRole(membership, PASSIM_SETTING_ROLES)}
+        />
+      )}
     </div>
   );
 }

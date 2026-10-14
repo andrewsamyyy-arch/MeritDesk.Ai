@@ -353,6 +353,25 @@ export const eoirWrittenPleadings = defineSkill({
   // maxTokens stays at the default: the generator takes the short Step 4
   // config, never the packet's text.
   tools: ["generate_docx_eoir_pleadings", "render_and_qa_docx"],
+  // Pleadings cite the charging provisions and the procedural regulations (8 C.F.R. 1003.31, 1003.47), not case law:
+  // Passim's statute, regulation and manual tools only.
+  passim: {
+    tools: [
+      "get_statute_by_citation",
+      "search_statutes",
+      "get_statute",
+      "find_in_statute",
+      "get_reference_by_citation",
+      "search_references",
+      "get_reference",
+      "find_in_reference",
+      "lookup_uscis_form",
+      "get_regulatory_updates",
+      "fetch",
+      "get_corpus_info",
+      "get_research_playbook",
+    ],
+  },
   maxIterations: 16,
   needsNote: true,
   notePlaceholder:

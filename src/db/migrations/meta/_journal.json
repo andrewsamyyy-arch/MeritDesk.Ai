@@ -50,6 +50,13 @@
       "when": 1791859114956,
       "tag": "0006_rls_tenant_setting",
       "breakpoints": true
+    },
+    {
+      "idx": 7,
+      "version": "7",
+      "when": 1791992788746,
+      "tag": "0007_passim",
+      "breakpoints": true
     }
   ]
 }

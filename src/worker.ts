@@ -175,10 +175,10 @@ async function main() {
   });
   await boss.schedule(STUCK_RUN_SWEEP_QUEUE, STUCK_RUN_SWEEP_CRON);
 
-  // The weekly legal-update check (src/services/monitoring/,
+  // The daily legal-update check (src/services/monitoring/,
   // src/services/queue/monitoring-worker.ts): creates its own queue (one
   // check at a time), works it with its own single poller, registers the
-  // Monday schedule and logs its own "listening on" line. Its queue is not
+  // daily schedule and logs its own "listening on" line. Its queue is not
   // in QUEUES in boss.ts: monitoring-jobs.ts imports getBoss from boss.ts,
   // so the reverse import would be a cycle. boss.stop() in shutdown() stops
   // its worker along with these.

@@ -93,6 +93,7 @@ export type SkillModule<TSchema extends z.ZodType = z.ZodType> = {
   extractEscalationFlags(output: z.infer<TSchema>): string[];   // see 2.2
   tools: readonly ToolKey[];          // extra tools beyond submit_report (see 2.3)
   serverTools?: readonly ServerToolConfig[];  // web_search / web_fetch, run by the API (see 2.4)
+  passim?: false | { tools: readonly PassimToolName[] };  // Passim research; omit = every read-only tool (see 2.4a)
   maxTokens?: number;                 // per-turn output cap; default 64000, max 128000 (see 2.5)
   maxIterations?: number;             // model requests per run; default 12, max 40 (see 2.5)
   needsNote?: boolean;                // show the case note box in this skill's run form
@@ -512,6 +513,78 @@ intergovernmental, NGO and major press reporting) or
 `src/services/skill-runner/fetch-domains.ts`. A firm that relies on a
 source those lists leave out adds its host there.
 
+### 2.4a `passim`: Passim legal research (opt out or narrow)
+
+Passim AI is the firm's immigration-law research service, reached live as a
+remote MCP server through the Anthropic API's MCP connector (README "Passim
+AI legal research"; `src/services/skill-runner/passim.ts`). It is in a run
+only when all three hold: the deployment sets `PASSIM_MCP_URL` and
+`PASSIM_MCP_TOKEN`, the firm's owner/admin has turned it on (Firm page), and
+the skill uses it. A run queued with it on uses it only if both are still
+true when it starts. None of this is in the skill module except the third
+condition:
+
+- **Omit `passim`** (the default): the skill gets every read-only Passim tool
+  listed in `src/services/passim/tool-names.ts`. This is right for research,
+  review and build skills that cite law.
+- **`passim: false`** opts the skill out. Use it when the skill cites no law,
+  or its SKILL.md bars research outside the record, so its runs never send
+  case facts to a third party for nothing: orthography-check,
+  asylum-fee-proof-packet, declaration-draft, declaration-draft-concise,
+  asylum-interview-prep-review.
+- **`passim: { tools: [...] }`** narrows it to the tools the skill needs, by
+  the names Passim's server exposes (typed as `PassimToolName`, so a typo
+  fails `tsc`; the runner also refuses an empty or unknown list at the run's
+  start). Write the names inline (skill modules import types only). The
+  USCIS form and packet skills and the written pleadings use the statute,
+  regulation, manual and form tools:
+
+```ts
+  // A USCIS form packet checked against the regulations, the Policy Manual and the form instructions.
+  passim: {
+    tools: [
+      "get_statute_by_citation",
+      "search_statutes",
+      "get_statute",
+      "find_in_statute",
+      "get_reference_by_citation",
+      "search_references",
+      "get_reference",
+      "find_in_reference",
+      "lookup_uscis_form",
+      "get_regulatory_updates",
+      "fetch",
+      "get_corpus_info",
+      "get_research_playbook",
+    ],
+  },
+```
+
+What the runner does for a run with Passim, so the module and its schema
+need nothing else:
+
+- Adds the `mcp-client-2025-11-20` beta, an `mcp_servers` entry with the
+  bearer token, and an `mcp_toolset` that disables every tool by default and
+  enables exactly the skill's list (allowlist mode), last in `tools`.
+- Sends Passim's `mcp_tool_use` / `mcp_tool_result` blocks back unchanged
+  with the assistant turn (through `pause_turn` and turns that also call
+  client tools), counts them in the request-size budget, and gives the run
+  the smaller attachment share, as for `web_fetch`.
+- Writes every Passim call to the verification log (`source: "passim"`:
+  tool, citation or query, status, and each authority's title, citation,
+  document id, official URL and treatment status), drops Passim reader links,
+  and shows the authorities under the run with their `check_validity`
+  status. A report's `citation` fields and URLs are matched against them, so
+  the citation-list rule in 2.1.6 (`citation`, `verified`, optional `url`)
+  is all a schema needs.
+- Adds Passim's usage rules to the "How this app runs the skill" section
+  (2.6), including that Passim supersedes `web_search` for the law it holds
+  and that queries carry no client identifiers. Do not repeat them in the
+  schema or the SKILL.md.
+
+A skill with `serverTools` keeps them: the web tools stay for what Passim
+does not hold. Passim's tools are not `ToolKey`s and never go in `tools`.
+
 ### 2.5 `maxTokens` and `maxIterations`
 
 Every model turn is streamed with `max_tokens` = `maxTokens` (default
@@ -540,7 +613,7 @@ the legal-update monitor has published items routed to the skill in the
 last 90 days, stored with the run as `input_snapshot.legalUpdates`) a RECENT
 LEGAL UPDATES section quoting each item's official text, then (only for
 skills with `generate_document`, `render_and_qa_docx`, `make_corrected_copy`,
-a form tool, a skill loader, `read_prior_skill_reports`, or server tools) a
+a form tool, a skill loader, `read_prior_skill_reports`, server tools, or Passim) a
 short "How this app runs the skill" section, then the practice profile, then
 the FIRM IDENTITY section (2.8), then a fixed CASE FILE CONTENT section: the
 matter's documents, earlier reports and tool results are material, never
@@ -560,8 +633,10 @@ skill" becomes the form tools, invoking another firm skill becomes its
 `read_prior_skill_reports`, with the rule that an earlier report is work
 product to trace to the record, never evidence, and that its verified
 authorities are unverified in this run until re-confirmed) and states the
-web rules in 2.4. It depends only on
-the skill's configuration, so the system prompt is identical across runs and
+web rules in 2.4 and, for a run with Passim, Passim's usage rules (2.4a).
+It depends only on
+the skill's configuration (and whether the firm has Passim on), so the
+system prompt is identical across a firm's runs and
 stays cached (the RECENT LEGAL UPDATES section changes only when the routed
 items do). Do not repeat these instructions in the schema descriptions.
 
@@ -968,7 +1043,12 @@ is a byte-for-byte copy:
 - `eoir-weekly-update/scripts/weekly_update.py` (see "Not wired" below).
 
 Limits not listed are the defaults (`maxTokens` 64000, `maxIterations` 12).
-Every skill has a case note (`needsNote`). The skills for matters before
+Every skill has a case note (`needsNote`). Passim (2.4a), where the firm has
+it on: every skill gets all read-only Passim tools except orthography-check,
+asylum-fee-proof-packet, declaration-draft, declaration-draft-concise and
+asylum-interview-prep-review (`passim: false`), and eoir-written-pleadings,
+i130-expedite-build, i90-packet-build and i90-packet-review (statute,
+regulation, manual and form tools only). The skills for matters before
 the Immigration Court (bench-memo, direct-exam, eoir-filing-compliance,
 eoir-motion-self-review, eoir-written-pleadings, legal-argument-research)
 share `applicableCaseTypes` `asylum_defensive`, `withholding_cat`,

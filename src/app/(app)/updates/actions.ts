@@ -50,7 +50,7 @@ export async function markLegalUpdateReviewedAction(
   });
 }
 
-/** An owner/admin starts a check of every official source now, outside the Monday schedule. */
+/** An owner/admin starts a check of every official source now, outside the daily schedule. */
 export async function checkLegalUpdatesNowAction(): Promise<ActionResult<{ queued: boolean }>> {
   return run<{ queued: boolean }>(async () => {
     const { tenant, membership, userId } = await getCurrentTenant();

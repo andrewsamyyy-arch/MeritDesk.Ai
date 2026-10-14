@@ -146,6 +146,8 @@ export const orthographyCheck = defineSkill({
     ...(output.documentWideNotes ?? []),
   ],
   tools: ["make_corrected_copy_orthography", "generate_document", "render_and_qa_docx"],
+  // A spelling and grammar pass over the author's own text: it cites no law, so no Passim research.
+  passim: false,
   // A PDF's corrected copy is the whole document passed to generate_document in one turn.
   maxTokens: 128_000,
   maxIterations: 16,

@@ -8,6 +8,7 @@ import { mapClerkRole, type MembershipRole } from "@/lib/roles";
 export {
   EDITOR_ROLES,
   FIRM_IDENTITY_EDIT_ROLES,
+  PASSIM_SETTING_ROLES,
   PROFILE_CONFIRM_ROLES,
   type MembershipRole,
 } from "@/lib/roles";

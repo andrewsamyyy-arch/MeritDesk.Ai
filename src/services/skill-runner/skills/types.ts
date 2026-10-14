@@ -1,6 +1,7 @@
 import type { z } from "zod";
 import type { ToolKey } from "../tool-keys";
 import type { MatterCaseType } from "@/lib/matters/case-types";
+import type { PassimToolName } from "@/services/passim/tool-names";
 
 // Type-only imports above on purpose: the matter page's client components
 // import SKILL_CATEGORIES from here, and nothing in this file should pull
@@ -77,6 +78,16 @@ export type SkillModule<TSchema extends z.ZodType = z.ZodType> = {
    * verification log. See server-tools.ts for the defaults.
    */
   serverTools?: readonly ServerToolConfig[];
+  /**
+   * Passim legal research through the Anthropic MCP connector (see
+   * src/services/skill-runner/passim.ts). Omit for every read-only Passim
+   * tool, which is the default for skills that cite law; `false` to opt out
+   * (a skill that cites no authority, or whose queries would carry case facts
+   * for no research need); `{ tools: [...] }` to narrow it to the tools the
+   * skill needs. It only applies when the deployment has Passim configured
+   * and the firm has turned it on.
+   */
+  passim?: false | { tools: readonly PassimToolName[] };
   /**
    * Output token cap for each model turn, thinking included. Default 64000;
    * at most 128000. Raise it for skills that pass a long document (a brief,

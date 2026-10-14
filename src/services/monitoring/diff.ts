@@ -48,6 +48,16 @@ export function contentHashFor(item: ParsedItem): string {
   return crypto.createHash("sha256").update(fields.join("\u0000")).digest("hex");
 }
 
+/**
+ * sha256 over the item's identity only (title, citation, link, stated date),
+ * not its excerpt: for Passim's feed, whose snippet text can be regenerated
+ * from one day to the next without the item changing.
+ */
+export function identityHashFor(item: ParsedItem): string {
+  const fields = [item.title, item.citation, item.officialUrl, item.publishedDateText].map(normalizeField);
+  return crypto.createHash("sha256").update(fields.join("\u0000")).digest("hex");
+}
+
 /** sha256 of a listing's visible text (whitespace normalized). */
 export function listingHash(text: string): string {
   return crypto.createHash("sha256").update(normalizeField(text)).digest("hex");
@@ -57,7 +67,10 @@ export function diffSourceItems(params: {
   current: readonly ParsedItem[];
   known: readonly KnownItem[];
   baselineEstablished: boolean;
+  /** How an item is versioned; contentHashFor (the listed text) unless the source says otherwise. */
+  hashFor?: (item: ParsedItem) => string;
 }): SourceDiff {
+  const hashFor = params.hashFor ?? contentHashFor;
   const notes: string[] = [];
 
   // One entry per externalId: a listing that shows the same item twice
@@ -87,7 +100,7 @@ export function diffSourceItems(params: {
   let unchanged = 0;
   let knownListed = 0;
   for (const item of current) {
-    const contentHash = contentHashFor(item);
+    const contentHash = hashFor(item);
     const rows = knownById.get(item.externalId);
     if (rows) knownListed++;
     if (rows?.some((r) => r.contentHash === contentHash)) {

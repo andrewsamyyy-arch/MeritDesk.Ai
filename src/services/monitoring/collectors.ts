@@ -87,7 +87,8 @@ const MAX_FEDERAL_REGISTER_PAGES = 5;
 const MAX_CA10_PAGES = 6;
 const MAX_CA8_DAYS = 21;
 
-const COLLECTORS: Record<Exclude<LegalUpdateSourceKey, "ca2">, Collector> = {
+// Passim's feed is read over MCP (./passim.ts), not from a listing page, so it has no collector here.
+const COLLECTORS: Record<Exclude<LegalUpdateSourceKey, "ca2" | "passim_regulatory_updates">, Collector> = {
   // sources.md section 1. Both of the two newest volumes are read, so the end
   // of the old volume is still covered when a new one opens.
   eoir_ag_bia_precedent: async (_ctx, get) => {
@@ -216,7 +217,7 @@ function mergeCountNotes(notes: string[]): string[] {
  */
 export async function collectSource(source: SourceDefinition, ctx: CollectContext): Promise<CollectResult> {
   if (source.notCheckedReason) throw new Error(`${source.key} is not collected: ${source.notCheckedReason}`);
-  const collector = COLLECTORS[source.key as Exclude<LegalUpdateSourceKey, "ca2">];
+  const collector = COLLECTORS[source.key as Exclude<LegalUpdateSourceKey, "ca2" | "passim_regulatory_updates">];
   const get: PageFetcher = async (url, expect = "html") =>
     bodyText(await fetchOfficial(url, { allowedHosts: source.indexHosts, expect, maxBytes: MAX_LISTING_BYTES }));
   const { parses, notes: collectorNotes = [] } = await collector(ctx, get);

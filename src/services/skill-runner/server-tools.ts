@@ -193,26 +193,36 @@ function stringField(input: Record<string, unknown> | undefined, key: string): s
 }
 
 /**
- * Server tool calls in this content that have no result block yet. The API
- * runs them at the start of the next request; until then the follow-up user
- * message may hold nothing but tool_result blocks (any other block ends the
- * turn and the request is rejected).
+ * Calls the API runs itself: server tools (web search, web fetch) and MCP
+ * connector tools (Passim). Both come back with their result block in the
+ * response, and both are sent back exactly as received.
+ */
+function isApiExecutedCall(block: BetaContentBlock): block is Extract<BetaContentBlock, { type: "server_tool_use" | "mcp_tool_use" }> {
+  return block.type === "server_tool_use" || block.type === "mcp_tool_use";
+}
+
+/**
+ * Server tool or MCP tool calls in this content that have no result block
+ * yet. The API runs them at the start of the next request; until then the
+ * follow-up user message may hold nothing but tool_result blocks (any other
+ * block ends the turn and the request is rejected).
  */
 export function hasPendingServerToolUse(content: readonly BetaContentBlock[]): boolean {
   const answered = new Set<string>();
   for (const block of content) {
     if ("tool_use_id" in block && typeof block.tool_use_id === "string") answered.add(block.tool_use_id);
   }
-  return content.some((block) => block.type === "server_tool_use" && !answered.has(block.id));
+  return content.some((block) => isApiExecutedCall(block) && !answered.has(block.id));
 }
 
 /**
  * The assistant turn as it must be echoed back after a server-side refusal
  * fallback switched models mid-turn (the claude-api skill's echo rule):
  * before the last `fallback` block, drop thinking, redacted_thinking and
- * client tool_use blocks, and server_tool_use blocks without their result;
- * keep text, paired server-tool blocks, the fallback marker itself, and
- * everything after it. Content without a fallback block is returned as is.
+ * client tool_use blocks, and server_tool_use or mcp_tool_use blocks without
+ * their result; keep text, paired server-tool and MCP blocks, the fallback
+ * marker itself, and everything after it. Content without a fallback block
+ * is returned as is.
  * The dropped tool_use blocks belong to the declined attempt and must never
  * be executed, so the runner reads tool calls from this sanitized content.
  */
@@ -229,7 +239,7 @@ export function sanitizeFallbackContent(content: BetaContentBlock[]): BetaConten
   }
   const kept = before.filter((block) => {
     if (block.type === "thinking" || block.type === "redacted_thinking" || block.type === "tool_use") return false;
-    if (block.type === "server_tool_use") return answered.has(block.id);
+    if (isApiExecutedCall(block)) return answered.has(block.id);
     return true;
   });
   return [...kept, ...content.slice(boundary)];
