@@ -143,7 +143,7 @@ export const briefDraft = defineSkill({
   // so the argument cites the record accurately"; legal-argument-research
   // hands its research to this skill. Those exist only as the earlier runs'
   // reports on the matter.
-  tools: ["read_prior_skill_reports", "generate_document", "render_and_qa_docx"],
+  tools: ["read_prior_skill_reports", "generate_document", "render_and_qa_docx", "search_library", "lookup_library_citation", "read_library_document"],
   maxTokens: 128_000,
   // The drafting budget (draft, render, fix, render, submit) plus the read
   // of the earlier reports.

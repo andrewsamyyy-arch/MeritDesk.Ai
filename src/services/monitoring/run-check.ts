@@ -19,7 +19,7 @@ import {
 } from "./store";
 import { loadSummarizerContext, summarizeItem } from "./summarize";
 
-// One check of every official source (the weekly schedule, or an
+// One check of every official source (the daily schedule, or an
 // owner/admin's "Check now"), the platform version of the
 // eoir-weekly-update skill's Steps 2-5:
 //

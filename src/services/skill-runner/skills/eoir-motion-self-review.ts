@@ -134,7 +134,7 @@ export const eoirMotionSelfReview = defineSkill({
   // caption on every page, index page ranges), which a Word draft's
   // extracted text cannot show. A PDF of the draft already reaches the model
   // as pages. The key reserves matter image slots (run.ts).
-  tools: ["fetch_ecfr_section", "fetch_uscis_page", "render_and_qa_docx"],
+  tools: ["fetch_ecfr_section", "fetch_uscis_page", "render_and_qa_docx", "search_library", "lookup_library_citation", "read_library_document"],
   // Step 4 reads past the quoted sentence to what the tribunal actually did
   // and pulls up the text around every quotation; for an authority not in
   // the tabs that means retrieving it, never recalling it. web_fetch also

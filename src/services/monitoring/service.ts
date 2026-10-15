@@ -17,7 +17,7 @@ import type { DocumentQuote, LegalUpdateAnalysis } from "./types";
 
 /** Who may mark an item reviewed: the firm's lawyers and administrators. */
 export const LEGAL_UPDATE_REVIEW_ROLES: readonly MembershipRole[] = ["owner_admin", "attorney"];
-/** Who may start a check of every source outside the Monday schedule. */
+/** Who may start a check of every source outside the daily schedule. */
 export const LEGAL_UPDATE_CHECK_ROLES: readonly MembershipRole[] = ["owner_admin"];
 
 export const REVIEW_NOTE_MAX_CHARS = 4000;
@@ -69,7 +69,8 @@ export async function listLegalUpdatesForTenant(
     const conditions: SQL[] = [
       filters.view === "screened" ? eq(legalUpdates.status, "screened") : inArray(legalUpdates.status, [...FEED_STATUSES]),
     ];
-    if (filters.group) conditions.push(inArray(legalUpdates.source, sourceKeysInGroup(filters.group)));
+    if (filters.group === "library") conditions.push(sql`${legalUpdates.source} like 'library:%'`);
+    else if (filters.group) conditions.push(inArray(legalUpdates.source, sourceKeysInGroup(filters.group)));
     if (filters.skill) conditions.push(sql`${legalUpdates.affectedSkills} @> array[${filters.skill}]::text[]`);
     // The same window as the unreviewed count, so the badge and this view agree.
     if (filters.view === "unreviewed") {
@@ -88,7 +89,7 @@ export async function listLegalUpdatesForTenant(
     return rows.map(({ item, review }) => ({
       id: item.id,
       source: item.source,
-      sourceLabel: sourceLabel(item.source),
+      sourceLabel: sourceLabel(item.source, item.listingFacts),
       itemType: item.itemType,
       title: item.title,
       citation: item.citation,

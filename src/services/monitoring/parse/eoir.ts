@@ -20,7 +20,8 @@ export function parseAgBiaIndex(html: string, pageUrl: string): { volume: number
   return [...seen.values()].sort((x, y) => y.volume - x.volume);
 }
 
-const INTERIM_DECISION_CITATION = /\d+\s+I&N\s+Dec\.\s+\d+\s+\([^)]*\d{4}\)/;
+// The period after "Dec" is sometimes missing on the page ("29 I&N Dec 621").
+const INTERIM_DECISION_CITATION = /\d+\s+I&N\s+Dec\.?\s+\d+\s+\([^)]*\d{4}\)/;
 
 /**
  * A volume page (sources.md section 1): one entry per decision, separated by

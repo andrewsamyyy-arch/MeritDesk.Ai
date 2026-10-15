@@ -748,6 +748,9 @@ export const i90PacketBuild = defineSkill({
     "generate_document",
     "render_and_qa_docx",
     "load_qa_gate_skill_i90_packet_review",
+    "search_library",
+    "lookup_library_citation",
+    "read_library_document",
   ],
   // The documents are short, but the final report carries the whole I-90
   // answer table and the full i90-packet-review report, and a fill passes a

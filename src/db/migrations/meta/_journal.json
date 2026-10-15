@@ -50,6 +50,27 @@
       "when": 1791859114956,
       "tag": "0006_rls_tenant_setting",
       "breakpoints": true
+    },
+    {
+      "idx": 7,
+      "version": "7",
+      "when": 1792001001144,
+      "tag": "0007_library",
+      "breakpoints": true
+    },
+    {
+      "idx": 8,
+      "version": "7",
+      "when": 1792024964465,
+      "tag": "0008_eoir_statistics",
+      "breakpoints": true
+    },
+    {
+      "idx": 9,
+      "version": "7",
+      "when": 1792029126074,
+      "tag": "0009_library_country_keys",
+      "breakpoints": true
     }
   ]
 }

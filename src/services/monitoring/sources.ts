@@ -17,7 +17,12 @@ import type { LegalUpdateSourceKey } from "./types";
 // EOIR sources come first so the Federal Register API's copy of a document
 // EOIR also lists is the one marked duplicate.
 
-export type SourceGroup = "eoir" | "federal_register" | "uscis" | "courts";
+/**
+ * "library": items the library's daily collection fed in
+ * (src/services/library/legal-updates.ts), stored with the source key
+ * "library:<adapter code>". They have no entry in SOURCES.
+ */
+export type SourceGroup = "eoir" | "federal_register" | "uscis" | "courts" | "library";
 
 export type SourceDefinition = {
   key: LegalUpdateSourceKey;
@@ -228,8 +233,19 @@ export function getSource(key: string): SourceDefinition | null {
   return BY_KEY.get(key) ?? null;
 }
 
-export function sourceLabel(key: string): string {
-  return BY_KEY.get(key)?.label ?? key;
+/**
+ * The label shown for a legal_updates source key. A library-fed item's
+ * label comes from its listing facts (the library source's name, recorded
+ * when it was fed in).
+ */
+export function sourceLabel(key: string, listingFacts?: unknown): string {
+  const known = BY_KEY.get(key)?.label;
+  if (known) return known;
+  if (key.startsWith("library:")) {
+    const name = (listingFacts as { librarySource?: unknown } | null | undefined)?.librarySource;
+    return typeof name === "string" && name ? `${name} (the app's library)` : "The app's library";
+  }
+  return key;
 }
 
 export const SOURCE_GROUP_LABELS: Record<SourceGroup, string> = {
@@ -237,6 +253,7 @@ export const SOURCE_GROUP_LABELS: Record<SourceGroup, string> = {
   federal_register: "Federal Register",
   uscis: "USCIS",
   courts: "Courts of appeals",
+  library: "Library collections",
 };
 
 export function sourceKeysInGroup(group: SourceGroup): LegalUpdateSourceKey[] {

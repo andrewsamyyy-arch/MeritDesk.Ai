@@ -290,6 +290,7 @@ itself; never list it. Keys available today:
 | Key | Model sees it as | What it does | Needs on the worker |
 |-----|------------------|--------------|---------------------|
 | `build_fee_packet` | `build_fee_packet` | Runs `src/services/docx-generator/templates/asylum-fee-proof-packet/fee_packet.py` (the multi-tenant copy of the skill's `scripts/fee_packet.py`, CLI `read` / `build`): reads the receipt, refuses a config whose A-number, tracking ID, payment date, amount or fee kind differs from it, then builds the filing-ready PDF and the editable Word file from the receipt and order PDFs on the matter (malware-clean only, named by document id or file name), with the counsel block and signer filled server-side from the firm identity (2.8) and the signature from `getSignerSignature` (else `/s/`; `wet_signature` leaves it blank). Stores both as `generated_draft` documents (`firm_signature.applied` recorded for each when the image is used) and returns both ids plus the script's report. asylum-fee-proof-packet only. | python3 + python-docx, pdfplumber, Pillow, numpy, reportlab; soffice, pdftoppm, qpdf |
+| `eoir_judge_profile` | `eoir_judge_profile` | Read-only (`src/services/library/adapters/eoir-statistics/tools.ts`). One immigration judge's record in the app's EOIR statistics (aggregates the worker computes from EOIR's public case data release, migration 0008): completions and outcomes by fiscal year, asylum, withholding and CAT decisions against the court and the nation, Board appeals and processing times, each rate with its denominator and small numbers flagged, the snapshot (release and data date), the definitions used, and that rates describe historical outcomes and do not predict a case. Written to the verification log (`library`, the release's official URL). | database |
 | `fetch_ecfr_section` | `fetch_ecfr_section` | The current text of one CFR section, read through the eCFR's versioner API (www.ecfr.gov/api/versioner/v1 only; the eCFR's web pages turn automated clients away). Every call is written to the run's verification log. | network |
 | `fetch_uscis_page` | `fetch_uscis_page` | Fetches an https page on uscis.gov (egov.uscis.gov included, where USCIS posts processing times), justice.gov (EOIR), or travel.state.gov and returns its text (HTML and plain text only; PDFs are refused, `web_fetch` reads them). Redirects are followed by hand, at most 5, each checked against the same list. Every call is written to the run's verification log by the app, not the model. | network |
 | `fill_pdf_form_packet_build` | `fill_pdf_form` | Fills the blank fillable I-589 with `templates/packet-build/pdf_form.py`: the attorney's upload (clean, read at its scanned version), otherwise the current form linked from https://www.uscis.gov/i-589, downloaded (logged with its hash) and scanned with ClamAV before use (`downloadBlankForm` in `tools/shared/uscis-forms.ts`, shared by the three form tools; the scan is `runClamScan` in `src/services/ingest/clamav.ts`, the upload scan's own). Every entry is checked against the form before anything is written; signature fields are never filled; the form stays fillable. Part E preparer values come from the firm identity (`preparer.fields`), and typed firm or roster details are refused. Stores the filled PDF as a `generated_draft` with page images for `render_and_qa_docx`. packet-build only. | python3 + pypdf, pdftoppm, clamscan, network (uscis.gov) |
@@ -306,9 +307,35 @@ itself; never list it. Keys available today:
 | `load_qa_gate_skill_i90_packet_review` | `load_qa_gate_skill` | The same for i90-packet-review (i90-packet-build's SECTION 8 QA gate). | database |
 | `load_qa_gate_skill_orthography_check` | `load_orthography_check_skill` | The same for orthography-check (vawa-packet-build's Step 10 orthography pass). | database |
 | `load_qa_gate_skill_vawa_packet_review` | `load_vawa_packet_review_skill` | The same for vawa-packet-review (vawa-packet-build's Step 10 QA gate). | database |
+| `lookup_library_citation` | `lookup_library_citation` | Read-only (`tools/library.ts`). One citation (I&N Dec. with a pin page, Interim Decision numbers, U.S., F., F.2d, F.3d, F.4th, F. App'x, F. Supp., U.S.C., C.F.R., INA sections, Fed. Reg., AAO decision IDs, or a case name) looked up in the app's library of official sources (`src/services/library/`, `docs/LIBRARY.md`): the exact match, else the decision whose first page precedes a pin page, else similar citations and titles flagged as not exact; each with its document id, official URL, precedential status, how many library documents cite it, and when its source was last refreshed (STALE when overdue). Written to the verification log (`library`, action `lookup`). | database |
 | `make_corrected_copy_orthography` | `make_corrected_copy` | orthography-check's corrected copy. Applies the run's certain fixes to the author's own file in place: a clean Word document on the matter (`templates/orthography-check/apply_corrections.py` changes only the text of each fix, directly or as tracked changes by "Orthography check", then the copy is rendered for `render_and_qa_docx`), a clean text file (same encoding and extension), or text pasted into the case note (.txt). The source is "Document N" (its label's number), its file name, or its id; a file name shared by two clean documents is refused with each one's number. If any fix cannot be located exactly, nothing is saved. orthography-check only. | python3 + python-docx, soffice, pdftoppm (Word sources) |
+| `query_eoir_stats` | `query_eoir_stats` | Read-only (same module). EOIR statistics by measure (completions, applications, appeals, processing) with filters (judge, court, nationality, case type, custody, representation, application, appeal type, fiscal years) and one grouping; a combination the aggregates do not hold is refused, never estimated. Every result states the snapshot, filters, denominators and definitions. Written to the verification log (`library`). | database |
+| `read_library_document` | `read_library_document` | Read-only (`tools/library.ts`). A library document by id: title, citations, court or agency, dates, precedential status (unpublished BIA and AAO decisions labeled NON-PRECEDENTIAL), the source's own headnote or summary, and up to 40,000 characters of its text per call (`offset` to read on), with the official URL to cite and the source's last refresh. Written to the verification log (`library`, action `read`, with the character range). | database |
 | `read_prior_skill_reports` | `read_prior_skill_reports` | Read-only (`tools/prior-skill-reports.ts`). Input `{ skill_names?, include_failed? }`: for the run's own tenant and matter only (`withTenantContext` plus tenant and matter filters; never the asking run), the latest completed run of each named skill, or of every skill that has one: run id, skill name and version, completion time, escalation flags, the documents that run read (from its `input_snapshot.documentInput`), a note when its stored report no longer matches the current schema, and the structured output as JSON, cut at 60,000 characters per report when several are returned and 120,000 per call, with a note naming the cut. `include_failed: true` adds the failure message when a skill's newest run failed. A report returned in full is not resent later in the run. The result tells the model a report is work product, not evidence, that an authority it marks verified is unverified in this run until re-confirmed, and that a drafted document is in the inventory, not the report. | database |
 | `render_and_qa_docx` | `render_and_qa_docx` | Returns page images (at most 20 per call; `first_page` / `last_page` for more) of a document generated earlier in the run (a Word file, or a PDF a form or packet tool produced), or of any malware-clean Word document already on the matter, by the `document_id` the run's document inventory lists. Use with a generator key, or alone in a review skill that must see a Word file's layout. | soffice, pdftoppm |
+| `search_eoir_judges` | `search_eoir_judges` | Read-only (same module as `eoir_judge_profile`). Immigration judges in the EOIR statistics by name or EOIR judge code and court code, with EOIR's judge code to pass to `eoir_judge_profile`. Written to the verification log (`library`). | database |
+| `search_library` | `search_library` | Read-only (`tools/library.ts`). Full-text search of the library (websearch syntax, or a citation, which puts its document first) with group, source, date, precedential-only, court and country filters (country matches the country conditions reports, TPS designations and other documents filed by country); 10 results per call with a snippet, official URL and the source's last refresh. Each result is written to the verification log as `library_search` (seen, not read). | database |
+
+Give `search_library`, `lookup_library_citation` and `read_library_document`
+(in that order, after the skill's other keys) to every skill that
+researches or cites law: they read the app's own copy of the official
+sources (decisions, statutes, regulations, manuals, guidance), refreshed
+daily, with nothing about the case leaving the app. The runtime notes
+(2.6) tell the model to prefer them over web search for anything the
+library holds, to cite the official URL, to label unpublished BIA and AAO
+decisions non-precedential and to say when a source is stale. A
+report-only skill on the default 12 requests gets `maxIterations` 16 for
+the lookups and reads. They do not replace `web_fetch` for what the
+library does not hold yet (`/library` shows which groups are collected).
+
+Give `search_eoir_judges`, `eoir_judge_profile` and `query_eoir_stats`
+(after the library tools) to a skill that prepares for or evaluates a case
+before a particular immigration court or judge. Their runtime note (2.6)
+tells the model to give the snapshot and the denominator with every rate,
+to keep the filters the result states, and never to present a judge's rate
+as a likelihood for the client's case. They have no data until the worker
+has loaded EOIR's case data release (`/library/eoir-statistics` shows the
+snapshot), and they say so.
 
 Use `fetch_uscis_page` for any skill whose SKILL.md has a run-time
 verification step against those sites (EOIR practice manual pages live on
@@ -540,6 +567,7 @@ the legal-update monitor has published items routed to the skill in the
 last 90 days, stored with the run as `input_snapshot.legalUpdates`) a RECENT
 LEGAL UPDATES section quoting each item's official text, then (only for
 skills with `generate_document`, `render_and_qa_docx`, `make_corrected_copy`,
+the library or EOIR statistics tools,
 a form tool, a skill loader, `read_prior_skill_reports`, or server tools) a
 short "How this app runs the skill" section, then the practice profile, then
 the FIRM IDENTITY section (2.8), then a fixed CASE FILE CONTENT section: the
@@ -968,6 +996,23 @@ is a byte-for-byte copy:
 - `eoir-weekly-update/scripts/weekly_update.py` (see "Not wired" below).
 
 Limits not listed are the defaults (`maxTokens` 64000, `maxIterations` 12).
+The 18 skills that research or cite law also have the three library tools
+(`search_library`, `lookup_library_citation`, `read_library_document`),
+not repeated in the table: aos-packet-review, asylum-merits-brief,
+bench-memo, brief-draft, claim-evaluation, closing-statement,
+country-conditions-research, eoir-filing-compliance,
+eoir-motion-self-review, evidence-organizer, i130-expedite-build,
+i90-packet-build, i90-packet-review, legal-argument-research, packet-build,
+packet-review, vawa-packet-build and vawa-packet-review. Of those,
+aos-packet-review, packet-review and vawa-packet-review have
+`maxIterations` 16 for them. Three of them (bench-memo, claim-evaluation
+and legal-argument-research) also have the EOIR statistics tools
+(`search_eoir_judges`, `eoir_judge_profile`, `query_eoir_stats`), and
+claim-evaluation has `maxIterations` 18 for both sets. The rest do not
+research law: the drafting skills that work from the client's own account
+(the two declarations, direct-exam), the interview-prep pair (the review
+bars research outside the record), the fee packet, the written pleadings
+(they plead to the NTA's charges as written) and orthography-check.
 Every skill has a case note (`needsNote`). The skills for matters before
 the Immigration Court (bench-memo, direct-exam, eoir-filing-compliance,
 eoir-motion-self-review, eoir-written-pleadings, legal-argument-research)
@@ -983,7 +1028,7 @@ proceedings (affirmative asylum and I-90 matters are not before EOIR).
 | asylum-interview-prep-review | review, asylum | "Report format", items 1-10 | `render_and_qa_docx` | No live checks: the skill bars research outside the record. `render_and_qa_docx` renders a Word draft on the matter by its inventory document id, so heading-style and numbering rules are checked on the pages instead of landing under UNVERIFIED. |
 | asylum-merits-brief | build, eoir | Steps 4-5 (Word document, cover note) | `read_prior_skill_reports`, `fetch_uscis_page`, `generate_document`, `render_and_qa_docx` | The spec covers the house style: `top_right_lines` (detention status) and `after_caption_lines` (judge, hearing) on the cover, `repeat_caption` on the first text page. `fetch_uscis_page` checks the authority bank's BIA entries on their justice.gov listing pages; its court of appeals entries stay with the attorney. Earlier claim-evaluation, evidence-organizer and country-conditions-research reports through `read_prior_skill_reports`. `maxTokens` 128000, `maxIterations` 22. |
 | bench-memo | build, eoir | "Deliverables", items 1-4 | `read_prior_skill_reports`, `generate_document`, `render_and_qa_docx`; `web_search`, `web_fetch` (legal-authority list, `maxContentTokens` 10000) | The web tools verify the citation table (an unverified citation is Blocking in the skill's self check). claim-evaluation, evidence-organizer and country-conditions-research output through `read_prior_skill_reports`; brief-draft's draft is a matter document. `maxIterations` 24. |
-| brief-draft | build, asylum | "Output format" (brief, attorney checklist) | `read_prior_skill_reports`, `generate_document`, `render_and_qa_docx` | No retrieval: authority stays a [CITE] placeholder or unverified, as the skill requires (an earlier report's verified authority included). claim-evaluation and evidence-organizer (and legal-argument-research) reports through `read_prior_skill_reports`. `maxTokens` 128000, `maxIterations` 18. |
+| brief-draft | build, asylum | "Output format" (brief, attorney checklist) | `read_prior_skill_reports`, `generate_document`, `render_and_qa_docx` | No web retrieval. The library tools confirm a citation and its official link where the library holds it; every authority still goes on the attorney checklist to verify, and anything else stays a [CITE] placeholder or unverified, as the skill requires (an earlier report's verified authority included). claim-evaluation and evidence-organizer (and legal-argument-research) reports through `read_prior_skill_reports`. `maxTokens` 128000, `maxIterations` 18. |
 | claim-evaluation | review, asylum | "Output format", items 1-5 | none | The case note asks which relief to evaluate and takes a pasted intake. |
 | closing-statement | build, asylum | "8. Deliverables", items 1-5 | `read_prior_skill_reports`, `fetch_uscis_page`, `generate_document`, `render_and_qa_docx` | The spec covers the letter: `firm_letterhead`, flush-left blocks with `first_line_indent` 0, and `forbid_typographic_punctuation` (the letter needs a section sign, so not `plain_ascii`). `fetch_uscis_page` for a non-Houston asylum office address. `maxTokens` 128000, `maxIterations` 20. |
 | country-conditions-research | research, asylum | "Output format", items 1-5 | `web_search`, `web_fetch` (country-conditions list) | No search domain list: accepted sources come from the practice profile; a source outside the fetch list is reported as a search result, not retrieved. `maxIterations` 24. |

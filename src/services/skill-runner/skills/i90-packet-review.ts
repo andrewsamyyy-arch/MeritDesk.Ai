@@ -316,7 +316,7 @@ export const i90PacketReview = defineSkill({
   // Processing times are on egov.uscis.gov, which fetch_uscis_page reaches,
   // but the page is built by script, so its fetched text may not carry the
   // times, and that check can come back [ATTORNEY: VERIFY] on any run.
-  tools: ["fetch_uscis_page"],
+  tools: ["fetch_uscis_page", "search_library", "lookup_library_citation", "read_library_document"],
   serverTools: [
     { name: "web_search", allowedDomains: ["uscis.gov"] },
     { name: "web_fetch", allowedDomains: ["uscis.gov"] },

@@ -225,6 +225,17 @@ export function buildRuntimeNotes(params: {
       "Where the skill says to convert the document to PDF and look at every page, or to verify the file before delivering it, call render_and_qa_docx with the document_id and check what it shows. It also renders a Word document already on the matter, by the document_id the document inventory gives it."
     );
   }
+  if (has("search_library") || has("read_library_document") || has("lookup_library_citation")) {
+    notes.push(
+      "This app keeps its own library of official immigration-law sources (search_library, read_library_document, lookup_library_citation): copies of the decisions, statutes, regulations, manuals and guidance it collects directly from the government and court sites, refreshed daily. For anything the library holds, use it before web_search, and confirm each authority you rely on by looking it up or reading it there. A document read from the library counts as retrieved in this run (the app records it in the verification log); one seen only in search results does not.",
+      "Cite a library document by the official URL its result gives, never by the library. Label every unpublished BIA or AAO decision non-precedential. When a library result marks its source STALE or not yet refreshed, say so wherever you rely on it. A citation the library does not find is unverified, not wrong: confirm it on the official site if you have web tools, and otherwise label it unverified."
+    );
+  }
+  if (has("search_eoir_judges") || has("eoir_judge_profile") || has("query_eoir_stats")) {
+    notes.push(
+      "The EOIR statistics tools (search_eoir_judges, eoir_judge_profile, query_eoir_stats) return counts this app computes from EOIR's public case data release. Cite them as computed from EOIR case data, give the snapshot (release and data date) and the denominator with every rate, carry the filters the result states, and flag small numbers as the result does. Rates describe historical outcomes and never predict this client's case: say so wherever you use one, and never present a judge's rate as a likelihood for this matter. If no snapshot is loaded or the result says STALE, say so; never estimate a figure the tools did not return."
+    );
+  }
   if (params.webSearch || params.webFetch) {
     notes.push(
       "web_search and web_fetch reach the live web, and search queries leave this system. Never put a client's or family member's name, an A-number, a date of birth, an address, or any other identifying detail in a query; search on country, issue, actor, and time period instead.",

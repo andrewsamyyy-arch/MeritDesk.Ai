@@ -138,6 +138,26 @@ export async function recordSourceCheck(params: {
           statusReason = `Also listed by ${sourceLabel(other.source)}.`;
         }
       }
+      if (status === "pending_summary" && entry.kind === "new") {
+        // The library's daily collection may have fed the same document in
+        // first (src/services/library/legal-updates.ts); it is matched by
+        // its official link, ignoring the scheme and a leading "www.".
+        const key = item.officialUrl.replace(/^https?:\/\/(www\.)?/i, "").replace(/\/+$/, "").toLowerCase();
+        const [fed] = await tx
+          .select({ source: legalUpdates.source, listingFacts: legalUpdates.listingFacts })
+          .from(legalUpdates)
+          .where(
+            and(
+              sql`${legalUpdates.source} like 'library:%'`,
+              sql`lower(regexp_replace(regexp_replace(${legalUpdates.officialUrl}, '^https?://(www\\.)?', '', 'i'), '/+$', '')) = ${key}`
+            )
+          )
+          .limit(1);
+        if (fed) {
+          status = "duplicate";
+          statusReason = `Also found by ${sourceLabel(fed.source, fed.listingFacts)}.`;
+        }
+      }
       const inserted = await tx
         .insert(legalUpdates)
         .values({

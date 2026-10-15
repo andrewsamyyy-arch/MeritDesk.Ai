@@ -130,7 +130,9 @@ export const vawaPacketReview = defineSkill({
     return [...new Set(flags.map((flag) => flag.trim()).filter(Boolean))];
   },
   // fetch_uscis_page covers the Visa Bulletin check for the LPR-abuser posture.
-  tools: ["fetch_uscis_page"],
+  tools: ["fetch_uscis_page", "search_library", "lookup_library_citation", "read_library_document"],
+  // The library tools (lookups and reads of cited authority) need a few requests beyond the default 12.
+  maxIterations: 16,
   // The verdict and the safety screen turn on what the packet may not show:
   // when the attorney means to file (derivatives' ages, the Visa Bulletin
   // posture) and whether the client is in danger now.

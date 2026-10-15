@@ -142,7 +142,7 @@ export const countryConditionsResearch = defineSkill({
     "Gathers recent, retrieved country-conditions sources (State Department and Human Rights Watch first, nothing older than 6 years) that corroborate the specific claims in the client's declaration.",
   outputSchema: countryConditionsResearchOutputSchema,
   extractEscalationFlags: (output) => countryConditionsResearchEscalationFlags(output),
-  tools: [],
+  tools: ["search_library", "lookup_library_citation", "read_library_document"],
   // Accepted sources and tiers come from the practice profile, so search
   // stays open (2.4): DOS and HRW are the SKILL.md's priority, not its limit.
   // web_fetch opens only the country-conditions hosts in fetch-domains.ts,

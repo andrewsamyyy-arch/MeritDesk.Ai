@@ -498,6 +498,9 @@ export const packetBuild = defineSkill({
     "fill_pdf_form_packet_build",
     "load_companion_skill_packet_build",
     "read_prior_skill_reports",
+    "search_library",
+    "lookup_library_citation",
+    "read_library_document",
   ],
   // Step 3 must report only real, retrieved sources. DOS and HRW are its
   // priority, not its limit, and the firm's accepted source tiers come from

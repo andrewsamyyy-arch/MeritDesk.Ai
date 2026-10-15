@@ -155,7 +155,7 @@ export const closingStatement = defineSkill({
   // declaration, exhibits and country conditions materials); what
   // claim-evaluation, evidence-organizer and country-conditions-research
   // already filed on this matter exists only as those runs' reports.
-  tools: ["read_prior_skill_reports", "fetch_uscis_page", "generate_document", "render_and_qa_docx"],
+  tools: ["read_prior_skill_reports", "fetch_uscis_page", "generate_document", "render_and_qa_docx", "search_library", "lookup_library_citation", "read_library_document"],
   maxTokens: 128_000,
   // Drafting, plus the address check and the read of the earlier reports.
   maxIterations: 20,

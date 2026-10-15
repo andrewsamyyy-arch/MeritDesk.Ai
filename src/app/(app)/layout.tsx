@@ -10,6 +10,7 @@ const NAV_LINKS = [
   ["/practice-profile", "Practice Profile"],
   ["/firm", "Firm"],
   ["/updates", "Legal updates"],
+  ["/library", "Library"],
 ] as const;
 
 export default async function AppLayout({ children }: { children: React.ReactNode }) {

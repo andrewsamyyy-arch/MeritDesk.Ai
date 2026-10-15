@@ -2,8 +2,10 @@ import type { ReactNode } from "react";
 import {
   classifyCitedUrls,
   readVerificationLog,
+  summarizeLibraryUse,
   summarizeRetrievedSources,
   type CitedUrlStatus,
+  type LibraryUse,
   type VerificationLogEntry,
 } from "@/services/skill-runner/verification-log";
 import { Badge, Muted, Section, type Tone } from "./primitives";
@@ -15,6 +17,7 @@ import { Badge, Muted, Section, type Tone } from "./primitives";
 
 const citedLabel: Record<CitedUrlStatus, { label: string; tone: Tone }> = {
   fetched: { label: "retrieved in this run", tone: "green" },
+  library: { label: "read from the library in this run", tone: "green" },
   search_result_only: { label: "search result only", tone: "amber" },
   not_retrieved: { label: "not retrieved in this run", tone: "red" },
 };
@@ -39,6 +42,33 @@ function day(iso: string): string {
   return iso.slice(0, 10);
 }
 
+const libraryUseLabel: Record<LibraryUse["use"], string> = {
+  read: "text read",
+  lookup: "citation confirmed",
+  search: "search result only",
+};
+
+function LibraryLine({ use }: { use: LibraryUse }) {
+  return (
+    <li>
+      <SourceLink url={use.url}>{use.title || use.url}</SourceLink>
+      {use.citation ? <span>, {use.citation}</span> : null}{" "}
+      {/^[0-9a-f-]{36}$/i.test(use.documentId) ? (
+        <>
+          <a href={`/library/documents/${use.documentId}`} className="text-xs underline">
+            library copy
+          </a>{" "}
+        </>
+      ) : null}
+      <Muted>
+        ({libraryUseLabel[use.use]}; {use.source ?? "library"}, refreshed {use.sourceRefreshedAt ? day(use.sourceRefreshedAt) : "never"})
+      </Muted>
+      {use.sourceStale ? <> <Badge label="source stale" tone="amber" /></> : null}
+      {use.precedentialStatus === "non_precedential" ? <> <Badge label="non-precedential" tone="amber" /></> : null}
+    </li>
+  );
+}
+
 function EntryLine({ entry }: { entry: VerificationLogEntry }) {
   return (
     <li>
@@ -57,14 +87,17 @@ export function RetrievedSources({ verificationLog, output }: { verificationLog:
   const cited = output ? classifyCitedUrls(output, log) : [];
   if (log.length === 0 && cited.length === 0) return null;
   const { fetched, searchResults, failed } = summarizeRetrievedSources(log);
+  const library = summarizeLibraryUse(log);
+  const libraryUsed = library.filter((u) => u.use !== "search");
+  const librarySeen = library.filter((u) => u.use === "search");
 
   return (
     <div className="mt-4 flex flex-col gap-3 border-t border-black/10 pt-3 text-sm dark:border-white/10">
       {cited.length > 0 && (
         <Section title="URLs cited in this report">
           <p className="mb-1 text-xs text-black/60 dark:text-white/60">
-            Checked against what this run actually opened. A URL not retrieved in this run was cited from the case
-            file or from memory; open it and confirm it before relying on it.
+            Checked against what this run actually opened, on the web or in the app&apos;s library. A URL not retrieved in
+            this run was cited from the case file or from memory; open it and confirm it before relying on it.
           </p>
           <ul className="flex flex-col gap-1">
             {cited.map(({ url, status }) => (
@@ -75,6 +108,31 @@ export function RetrievedSources({ verificationLog, output }: { verificationLog:
             ))}
           </ul>
         </Section>
+      )}
+
+      {libraryUsed.length > 0 && (
+        <Section title={`Library documents used in this run (${libraryUsed.length})`}>
+          <p className="mb-1 text-xs text-black/60 dark:text-white/60">
+            Read from the app&apos;s own copy of the official source; the link is the official URL. The refresh date is when
+            the app last checked that source.
+          </p>
+          <ul className="flex list-inside list-disc flex-col gap-1">
+            {libraryUsed.map((use) => (
+              <LibraryLine key={use.documentId} use={use} />
+            ))}
+          </ul>
+        </Section>
+      )}
+
+      {librarySeen.length > 0 && (
+        <details>
+          <summary className="cursor-pointer font-medium">Library search results seen but not opened ({librarySeen.length})</summary>
+          <ul className="mt-1 flex list-inside list-disc flex-col gap-1">
+            {librarySeen.map((use) => (
+              <LibraryLine key={use.documentId} use={use} />
+            ))}
+          </ul>
+        </details>
       )}
 
       {fetched.length > 0 && (

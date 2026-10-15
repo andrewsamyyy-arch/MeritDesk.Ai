@@ -26,7 +26,11 @@ export type LegalUpdateSourceKey =
   | "ca10"
   | "ca11";
 
-/** The Type line of the skill's entry format, plus the two USCIS listings the platform adds. */
+/**
+ * The Type line of the skill's entry format, plus the two USCIS listings the
+ * platform adds and the kinds of document the library's daily collection
+ * feeds in (src/services/library/legal-updates.ts).
+ */
 export type LegalUpdateItemType =
   | "BIA precedent"
   | "AG precedent"
@@ -37,7 +41,13 @@ export type LegalUpdateItemType =
   | "Federal Register"
   | "Court of appeals published opinion"
   | "USCIS form update"
-  | "USCIS Policy Manual update";
+  | "USCIS Policy Manual update"
+  | "Supreme Court opinion"
+  | "USCIS policy memorandum"
+  | "USCIS policy alert"
+  | "TPS designation"
+  | "Visa Bulletin"
+  | "EOIR form";
 
 /**
  * One item exactly as a source's listing gives it, before anything is

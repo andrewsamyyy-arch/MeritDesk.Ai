@@ -96,7 +96,7 @@ pg_roles WHERE rolname = current_user;` (both false).
    profile version (it becomes part of every later skill run's prompt),
    edit the firm identity on the Firm page (letterhead, attorney roster,
    signature images) and mark legal updates reviewed; only owner/admin may
-   start a legal-update check outside the weekly schedule. `read_only` may
+   start a legal-update check outside the daily schedule. `read_only` may
    open pages and download clean documents, nothing else. Any other Clerk role,
    including Clerk's default `org:member`, is treated as `read_only`, so give
    new members one of the four roles above. A skill run records the role of
@@ -299,8 +299,11 @@ the limits it uses at startup (`[worker] concurrency: ...`).
   skill-run queue (`localConcurrency` in `src/worker.ts`), each working one
   job at a time, and `DOCUMENT_INGEST_CONCURRENCY` on the upload queue, so
   a new upload is never stuck behind long drafting runs. The stuck-run
-  sweep and the weekly legal-update check each have their own poller, so
-  they run on schedule even when every slot is busy.
+  sweep and the daily legal-update check each have their own poller, so
+  they run on schedule even when every slot is busy. The library's daily
+  runs and backfill chunks have their own slots too
+  (`LIBRARY_DAILY_CONCURRENCY`, `LIBRARY_BACKFILL_CONCURRENCY`; see
+  `docs/LIBRARY.md`).
 - **Per-tenant fairness.** Jobs are sent with their tenant as the pg-boss
   group, and the worker caps each tenant's jobs in progress
   (`localGroupConcurrency`). A firm at its limit gets no further slot until
@@ -745,12 +748,34 @@ check and motion self-review) reads one CFR section's current text through
 the eCFR's API, since the eCFR's web pages turn automated clients away, and
 logs each call the same way.
 
+Skills that research or cite law also have the **library tools**
+(`search_library`, `read_library_document`, `lookup_library_citation`; see
+"The library" below). They read the app's own copy of the official
+sources, a database table, so nothing about the case leaves the app. The
+runtime notes tell the model to prefer the library over web search for
+anything it holds, to cite each document's official URL, to label
+unpublished BIA and AAO decisions non-precedential, and to say when a
+source is stale. Every library result is written to the verification log
+too (document id, official URL, source, when it was read and when the
+source was last refreshed), and the matter page lists the library
+documents a run read and marks a cited official URL the run read there as
+"read from the library in this run".
+
+bench-memo, claim-evaluation and legal-argument-research also have the
+**EOIR statistics tools** (`search_eoir_judges`, `eoir_judge_profile`,
+`query_eoir_stats`), which read the app's aggregate of EOIR's public case
+data release. Every result states its snapshot, filters, denominators and
+definitions; the runtime note tells the model never to present a judge's
+rate as a likelihood for the client's case. Their results are logged as
+library entries with the release's official URL.
+
 ### Legal updates
 
-The weekly legal-update monitor is the platform version of the
+The legal-update monitor is the platform version of the
 `eoir-weekly-update` skill (`src/services/monitoring/`, page `/updates`).
-Every Monday at 12:00 UTC, and when an owner/admin presses **Check now** on
-`/updates`, the worker checks the official sources listed in
+Every day at 05:00 U.S. Central time (after the library's daily runs), and
+when an owner/admin presses **Check now** on `/updates`, the worker checks
+the official sources listed in
 `skills-content/eoir-weekly-update/references/sources.md` (AG and BIA
 precedent, EOIR policy memoranda, the Immigration Court and BIA Practice
 Manual update lines and the Policy Manual's table of changes, EOIR notices,
@@ -758,9 +783,11 @@ and immigration opinions from the courts of appeals), plus USCIS form
 updates, USCIS Policy Manual updates and the Federal Register API. Only one
 check runs at a time.
 
-- **Fetching** works like `fetch_uscis_page`: https only, each source's
-  host allow list checked on every redirect, size and content-type limits,
-  and requests to one host spaced out. A page whose layout the parser no
+- **Fetching** goes through the library's polite HTTP client
+  (`src/services/library/http/fetch.ts`): https only, each source's host
+  allow list checked on every redirect, size and content-type limits,
+  robots.txt honored (with its Crawl-delay), one request at a time per
+  host, and backoff on 429 and 503. A page whose layout the parser no
   longer recognizes fails that source's check; it is never read as a quiet
   week.
 - **Baseline.** The first successful check of each source records what is
@@ -788,6 +815,19 @@ check runs at a time.
   section quotes the official text, gives each item's link, and tells the
   model to treat every item as unverified. Runs queued before the monitor
   existed have no such section.
+- **Fed by the library.** Documents a library daily run finds for the
+  first time in the sources the feed follows (BIA, AG and AAO precedents,
+  the Supreme Court's immigration opinions, the USCIS Policy Manual and its
+  updates, USCIS alerts, memoranda and forms, the fee schedule, TPS, EOIR
+  memoranda, manuals and forms, the Federal Register, the Visa Bulletin
+  and USCIS's filing charts; court of appeals opinions come from the
+  monitor's own court checks) are added
+  as items too, after each source's first successful daily run (the
+  baseline), and summarized by the check like any other item. An item the
+  monitor already has (same official URL, or the same Interim Decision or
+  FR document number) is not added twice, in either direction. `/updates`
+  filters them under "Library collections" and links each to the library's
+  copy.
 - **Not covered.** The Second Circuit has no machine-readable opinion list,
   so it is reported as not checked on every run. The monitor records the
   practice manuals' update lines and table-of-changes rows but does not
@@ -797,6 +837,127 @@ check runs at a time.
 The legal-update tables (`legal_updates` and its run tables) are global:
 any tenant may read them, only the monitor writes them. Each firm's reviews
 (`legal_update_reviews`) are tenant data like everything else.
+
+### The library
+
+The app keeps its own library of the public, official sources of
+immigration law (`src/services/library/`, page `/library`), collected
+directly from the government and court sites and refreshed every day. It
+depends on no third-party research service (two optional collectors use
+CourtListener, a third-party index of court opinions; they stay off until
+the firm decides to give them a token, see `docs/LIBRARY.md` section 12).
+`docs/LIBRARY.md` is the full
+guide: the tables, the collector (adapter) contract, the registry, the
+probe script, scheduling, licensing and politeness. In short:
+
+- **Data.** Migration 0007 adds global tables (`library_sources`,
+  `library_documents` with a weighted full-text index and trigram indexes,
+  `library_document_versions`, `library_citations`, `library_fetch_runs`,
+  `library_backfill_state`, `library_http_cache`) and the `pg_trgm`
+  extension; 0008 adds the EOIR statistics aggregates (`eoir_stats_*`), and
+  0009 the index behind the search's country filter. Like `legal_updates`,
+  every role may read them and only the worker writes them, in service
+  context; no tenant data goes in, and no client data goes out to the
+  sources.
+- **Collection.** 92 collectors, one per official source, cover the 25
+  catalog groups on `/library` and EOIR's case data
+  (`src/services/library/adapters/`; `docs/LIBRARY.md` section 12 lists
+  every source, what it holds, and how it fared in the last live test).
+  State penal codes and state court decisions on criminal statutes are
+  shown as planned and not collected. Each source has a daily run
+  (staggered from 01:00 U.S. Central time) and a background backfill that
+  walks its history in resumable chunks, immigration core first. Requests
+  identify the collector, honor robots.txt and its Crawl-delay
+  (justice.gov and uscis.gov ask for 10 seconds, gao.gov for 7 minutes),
+  go one at a time per host, back off on 429 and 503, and use conditional
+  requests where the site supports them. PDFs are read with pdf.js in a
+  worker thread (no poppler needed), with the sandboxed `pdftotext` as a
+  fallback on the worker image. US government works are stored in full;
+  sources whose terms restrict reuse (UN treaty records, the UNHCR
+  Handbook, UK Home Office notes, EUAA reports, O*NET) keep metadata, a
+  short excerpt and the official link.
+- **Sites that refuse the collector.** At the last live test, www.state.gov,
+  2009-2017.state.gov and travel.state.gov (the Visa Bulletin, country
+  reports, consular, reciprocity and adoption pages, press releases),
+  www.uscirf.gov, www.unhcr.org, acf.gov (ORR) and www.fna.usda.gov answered
+  the collector with HTTP 403. Those sources fail with that message on
+  `/library` until the sites allow the collector (set
+  `LIBRARY_USER_AGENT_CONTACT` so their administrators can reach you) or
+  you turn them off with `LIBRARY_DISABLED_SOURCES`. Nothing works around a
+  block.
+- **Reading.** `/library` lists the groups with each source's document
+  count, last successful update, status and official site;
+  `/library/search` searches with filters (group, source, dates, court,
+  country, precedential only); each document has a reader page.
+  `/library/eoir-statistics` has the judge and court statistics. Read-only
+  for every role. Skill runs use the library tools (see "Web research and
+  the verification log"); bench-memo, claim-evaluation and
+  legal-argument-research also have the EOIR statistics tools.
+- **EOIR statistics.** The `eoir-stats-load` job (03:41 Central daily)
+  checks EOIR's case data release (a 4.5 GB ZIP on
+  fileshare.eoir.justice.gov) and, when a new one is posted, streams the
+  four tables it needs by range requests (about 1.2 GB) into the 0008
+  aggregates: counts by judge, court, fiscal year, nationality, custody,
+  representation, application and appeal, never a case or a person. Only
+  the current snapshot is kept. `npm run eoir-stats:load [-- --force]` runs
+  it by hand; `EOIR_STATS_LOAD=paused` stops it.
+- **Environment.**
+
+  | Variable | Default | What it does |
+  | --- | --- | --- |
+  | `LIBRARY_BACKFILL` | on (`.env.example` sets `paused`) | `paused` stops every history walk; daily runs go on |
+  | `LIBRARY_BACKFILL_PAUSED_SOURCES` | none | source codes whose history walk is paused |
+  | `LIBRARY_DISABLED_SOURCES` | none | source codes with no daily run and no backfill (`eoir_case_data` here also stops the statistics load) |
+  | `LIBRARY_DAILY_CONCURRENCY`, `LIBRARY_BACKFILL_CONCURRENCY` | 2 and 2 in code; `fly.worker.toml` sets 4 and 3 | daily runs and backfill chunks at once, each at most one per host |
+  | `LIBRARY_DAILY_RUN_MINUTES`, `LIBRARY_BACKFILL_CHUNK_MINUTES` | 100, 50 | time budget of one daily run and one backfill chunk |
+  | `LIBRARY_STORE_ORIGINALS`, `LIBRARY_S3_BUCKET` | off; the documents bucket | `true` keeps each fetched official file of a public domain source in S3 under `library/` (the IAM user then needs `s3:PutObject` and `s3:GetObject` there) |
+  | `LIBRARY_USER_AGENT_CONTACT` | none | an email or URL added to the collector's User-Agent |
+  | `LIBRARY_HOST_SPACING_MS` | 1000 | the least spacing between two requests to one host (a robots.txt Crawl-delay raises it, to 10 minutes at most) |
+  | `LIBRARY_MAX_PDF_MB`, `LIBRARY_PDF_CONCURRENCY`, `LIBRARY_PDF_MEMORY_MB`, `LIBRARY_PDF_TIMEOUT_SECONDS`, `LIBRARY_PDF_MAX_PAGES`, `LIBRARY_PDF_MAX_CHARS`, `LIBRARY_PDF_FALLBACK` | 60, 1, 512, 120, 3000, 5,000,000, on | PDF size cap and text extraction limits |
+  | `LIBRARY_MAX_RETRY_AFTER_SECONDS` | 300 | the longest Retry-After a request waits for |
+  | `COURTLISTENER_API_TOKEN`, `COURTLISTENER_API_LIMITS` | unset; `5/minute,50/hour,125/day` | the two CourtListener collectors (see the third-party note in `docs/LIBRARY.md` section 12 before setting it) |
+  | `API_DATA_GOV_KEY` | unset | GovInfo district court decisions and Regulations.gov |
+  | `CONGRESS_GOV_API_KEY` | unset | CRS reports (Congress.gov API) |
+  | `EOIR_STATS_LOAD` | on | `paused` stops the EOIR statistics load |
+
+  A collector whose key is unset is skipped and shown on `/library` as
+  "Needs API key" with the variable's name.
+- **Backfill.** Each source's history walk resumes where it stopped
+  (`library_backfill_state`), one chunk of at most 50 minutes at a time,
+  kicked hourly and at worker start, in the order of `groups.ts`
+  (BIA and AG precedents, statutes and regulations, the USCIS Policy
+  Manual, the EOIR manuals, the FAM, the Visa Bulletin, the circuits and
+  the Supreme Court, then the rest). The core groups finish in the first
+  days; the long walks take weeks at the sites' pace: the AAO non-precedent
+  decisions about three weeks of uscis.gov, the unpublished BIA decisions
+  4 to 10 days of foia.eoir.justice.gov, GovInfo's courts of appeals several
+  days, and CourtListener's history (if enabled) months on a free account.
+  A source's first daily runs, before its history is in, fetch up to its
+  daily maximum (often 200 to 500 documents), so in the first days the
+  runs on uscis.gov and justice.gov go past 05:00; what a run does not
+  reach waits for the next one.
+  To start one source's history over, set its `library_backfill_state` row
+  to `status = 'pending', cursor = NULL` as the owner role; stored
+  documents are kept and skipped by fingerprint.
+- **Storage, after the full backfill (estimates from the sampled
+  documents).** Postgres: roughly 5 to 10 GB, most of it the AAO
+  non-precedent decisions (about 170,000 with text) and the court opinions;
+  the 280,000 unpublished BIA decisions are scans stored as listing facts
+  only (well under 1 GB); the EOIR statistics about 0.5 GB. S3, only with
+  `LIBRARY_STORE_ORIGINALS=true`: roughly 250 to 300 GB (unpublished BIA
+  scans 100 to 150 GB, AAO PDFs about 100 GB, the rest tens of GB). Size
+  the Neon plan and the bucket before turning backfill on in production.
+- **Checks without a database server.** `npm run library:probe --
+  <source>` runs one collector live against its official site and prints
+  what it would store. `npm run library:smoke` does the same for every
+  source at once (listing, first backfill chunk, two documents each), paced
+  as the worker paces them. `npm run library:db-check` applies every
+  migration to PGlite (in memory) and checks row-level security, the store
+  (versions, citations, backfill, the legal-update feed, per-source listing
+  validators) and the search, country filter, lookup and reader queries;
+  `-- --live 3` adds three live decisions from EOIR and `--live-source
+  <code>[:N]` any registered source. `npm run eoir-stats:check` checks the
+  EOIR statistics load and queries on PGlite.
 
 ### Running document generation locally (I-130 expedite build and drafting skills)
 
@@ -863,6 +1024,22 @@ matching item in "5. First deploy checklist" has been done.
   the matter page and the worker's logs.
 - **No self-serve signup or billing.** Tenants are onboarded by hand
   (create their Clerk organization, they sign up, done).
+- **The library** holds what its collectors have collected. Every
+  collector has run live from a development machine, but none has run in
+  the deployed worker against Postgres, and its history is empty until the
+  backfill has run. State penal codes and state court decisions on criminal
+  statutes are planned, not collected. Several sites refuse the collector
+  (see "The library": the State Department's sites, USCIRF, UNHCR, ORR,
+  USDA), the CourtListener, GovInfo district and CRS collectors wait for
+  their API keys, and some material cannot be collected at all (BALCA's
+  decision files and HUD: robots.txt or the site refuses; the Canadian IRB:
+  form-only listings and restrictive terms; GAO's archive since 2009).
+  No OCR is run, so a scanned PDF without a text layer is stored with its
+  metadata and link only (every unpublished BIA decision EOIR posts is
+  such a scan), and full-text search covers the first 200,000 characters
+  of a document. The library records later treatment of a decision only as
+  "cited by" counts, not as a citator. Its pacing is per worker process:
+  with more than one worker machine, raise `LIBRARY_HOST_SPACING_MS`.
 - **Legal updates** do not cover the Second Circuit (no machine-readable
   opinion list) or the practice manuals' chapter text, and never edit the
   skills' text: routed items reach skill runs as a prompt section, and
@@ -1031,9 +1208,14 @@ figures in `fly.worker.toml` are estimates until the load items are done.
 - [ ] `[worker] concurrency: 4 skill run(s) at once, at most 2 per tenant;
   2 upload job(s) at once, at most 1 per tenant; 2 LibreOffice
   conversion(s) and 1 ClamAV scan(s) at once`, with no `[limits]` warnings.
-- [ ] `[worker] listening on "legal-update-check" (schedule "0 12 * * 1"
-  UTC)`, the `pgboss.schedule` row exists, and pg-boss 12 accepted policy
+- [ ] `[worker] listening on "legal-update-check" (schedule "0 5 * * *"
+  America/Chicago)`, the `pgboss.schedule` row exists with that time zone
+  (and the old Monday schedule is gone), and pg-boss 12 accepted policy
   `"exclusive"` and `heartbeatSeconds` 300 on `createQueue`.
+- [ ] `[worker] library: N source(s); daily runs from 01:00 America/Chicago
+  ...`, one `library-daily` schedule row per source (key = the source code),
+  and the `library-backfill-kick` schedule. No `[library] could not record
+  the library's sources` line (it means migration 0007 is missing).
 - [ ] `[ingest] untrusted-tool sandbox: isolated: 24 uids from 10001, one per
   call, ...`, and the startup check of clamscan, pdftotext, python-docx and
   LibreOffice (with the signature database date and the LibreOffice
@@ -1185,6 +1367,55 @@ figures in `fly.worker.toml` are estimates until the load items are done.
   claim-evaluation or country-conditions-research. PRACTICE_PROFILE.md in
   the prompt shows the ten numbered sections and "Not set by the firm
   (skill default applies)", and the report states the default it applied.
+
+**Library**
+
+- [ ] **Migrations 0007, 0008 and 0009** created the `pg_trgm` extension,
+  the library tables, the `eoir_stats_*` tables and the
+  `library_documents_country_keys_idx` index; as the runtime role, a SELECT
+  on `library_documents` and `eoir_stats_snapshots` works and an INSERT
+  outside `withServiceContext` is refused.
+- [ ] **Storage plan** before backfill is on: the Neon plan has room for
+  the estimates in "The library" (5 to 10 GB after the full history), and,
+  if `LIBRARY_STORE_ORIGINALS=true`, the bucket and its lifecycle for a few
+  hundred GB under `library/`.
+- [ ] **From the Fly worker's IPs:** `npm run library:smoke -- --out
+  /tmp/smoke.json` (in `fly ssh console`; about an hour) reads
+  every source's listing, first backfill chunk and two documents, stores
+  nothing, and ends with the count of sources ok, partial and failed.
+  Compare it with `docs/LIBRARY.md` section 12: the sources refused from
+  the development machine (the State Department's sites, USCIRF, UNHCR,
+  acf.gov, fna.usda.gov) may answer the worker's IPs differently. Turn off
+  what still fails with `LIBRARY_DISABLED_SOURCES`, or ask the site to
+  allow the collector.
+- [ ] **Worker startup:** `[worker] library: 92 source(s); daily runs from
+  01:00 America/Chicago (4 at once, one per host); backfill on (3 chunk(s)
+  at once ...)` and no `collector left out, misconfigured` line;
+  `pgboss.schedule` has 92 `library-daily` rows and the `eoir-stats-load`
+  row at `41 3 * * *` America/Chicago.
+- [ ] **First daily runs** (or the first backfill chunks): `/library` shows
+  each group with a document count, a last update and "Up to date" (or
+  the site's refusal); `library_fetch_runs` has each run with its counts; a
+  decision's reader page shows its text, headnote and official link. A
+  source's first successful daily run feeds no legal updates (the
+  baseline). Once the first days' backlog is fetched, the daily runs
+  finish before 05:00 Central (`library_fetch_runs` `finished_at`); if many
+  do not, raise `LIBRARY_DAILY_CONCURRENCY`.
+- [ ] **EOIR statistics:** the first `eoir-stats-load` (or `npm run
+  eoir-stats:load`) logs `[eoir-stats] <table>: N rows` for its four tables
+  and finishes with one `current` snapshot; `/library/eoir-statistics`
+  shows it; a judge profile's asylum figures look plausible next to
+  EOIR's own published adjudication statistics.
+- [ ] **Worker memory** with backfill, daily runs and the statistics load
+  going: one PDF extraction at a time (`LIBRARY_PDF_CONCURRENCY`), its
+  thread under `LIBRARY_PDF_MEMORY_MB`; watch for `[limits] waiting for a
+  PDF text extraction slot` and OOM kills, especially while the asylum
+  procedures manual, Statutes at Large scans or the OMB inventory are read.
+- [ ] **A skill run with the library tools** (claim-evaluation, say):
+  the run's verification log has `library` entries with the official URL
+  and the source's refresh time, and the matter page lists the library
+  documents read. Once a statistics snapshot is loaded, a judge figure the
+  run quotes carries its snapshot and denominator.
 
 **Legal updates**
 

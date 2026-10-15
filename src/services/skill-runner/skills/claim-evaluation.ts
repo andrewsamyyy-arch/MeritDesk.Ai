@@ -48,7 +48,10 @@ export const claimEvaluation = defineSkill({
   description: "Scores an asylum, withholding or CAT claim element by element as GREEN, YELLOW or RED.",
   outputSchema: claimEvaluationOutputSchema,
   extractEscalationFlags: (output) => output.barsAndEscalationFlags.map((f) => f.flag),
-  tools: [],
+  tools: ["search_library", "lookup_library_citation", "read_library_document", "search_eoir_judges", "eoir_judge_profile", "query_eoir_stats"],
+  // The library tools (lookups and reads of cited authority) and the EOIR
+  // statistics tools need a few requests beyond the default 12.
+  maxIterations: 18,
   // "Before anything": "Confirm which relief is being evaluated." The claim
   // is often first read from an intake that is not uploaded.
   needsNote: true,

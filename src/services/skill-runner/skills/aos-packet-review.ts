@@ -89,7 +89,9 @@ export const aosPacketReview = defineSkill({
   extractEscalationFlags: (output) => [
     ...new Set([...output.escalationFlags, ...output.blockingIssues.map((issue) => `BLOCKING: ${issue}`)]),
   ],
-  tools: [],
+  tools: ["search_library", "lookup_library_citation", "read_library_document"],
+  // The library tools (lookups and reads of cited authority) need a few requests beyond the default 12.
+  maxIterations: 16,
   // "Before anything" confirms the basics a packet often does not show: the
   // immigration history behind the manner of entry and the bars, any criminal
   // history (escalated, never resolved), and whether the marriage will be

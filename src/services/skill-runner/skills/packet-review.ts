@@ -79,7 +79,9 @@ export const packetReview = defineSkill({
   // exhibit index, declaration-draft for the declaration and its [CLARIFY]
   // flags." read_prior_skill_reports returns those runs' reports on this
   // matter; the declaration itself is a matter document.
-  tools: ["read_prior_skill_reports"],
+  tools: ["read_prior_skill_reports", "search_library", "lookup_library_citation", "read_library_document"],
+  // The library tools (lookups and reads of cited authority) need a few requests beyond the default 12.
+  maxIterations: 16,
   // "Before anything" also confirms the venue and the controlling circuit,
   // which the matter may not record.
   needsNote: true,

@@ -191,7 +191,7 @@ export const eoirFilingCompliance = defineSkill({
   // individual calendar call-up rule and BIA PM 3.7(d) both start past that
   // point), so the model could report an item as absent, or unverified, from
   // a page cut short. web_fetch reads the whole chapter.
-  tools: ["fetch_ecfr_section", "render_and_qa_docx"],
+  tools: ["fetch_ecfr_section", "render_and_qa_docx", "search_library", "lookup_library_citation", "read_library_document"],
   // The manual chapters and the EOIR fee page are on justice.gov, and the
   // bundled checklists' update entries point to the FY 2027 fee rule on
   // govinfo.gov. The web tools are limited to those sources: search finds

@@ -248,7 +248,7 @@ export const legalArgumentResearch = defineSkill({
   // plugin as a cross check", and the deadlines are in icpm-mechanics.md
   // (eoir-motion-self-review) and icpm-checklist.md / bia-checklist.md
   // (eoir-filing-compliance). The model sees it as load_motion_references.
-  tools: ["load_motion_references_legal_argument_research"],
+  tools: ["load_motion_references_legal_argument_research", "search_library", "lookup_library_citation", "read_library_document", "search_eoir_judges", "eoir_judge_profile", "query_eoir_stats"],
   // Search stays open (2.4): the SKILL.md names no source restriction (a
   // research integration if one exists, otherwise the web). web_fetch opens
   // the legal-authority hosts in fetch-domains.ts only, since the run reads

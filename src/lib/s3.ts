@@ -242,3 +242,56 @@ export async function putGeneratedDocument(params: {
   );
   return { key, bucket, versionId: pinnableVersionId(res.VersionId) };
 }
+
+/**
+ * The bucket for the library's original files (LIBRARY_S3_BUCKET, else the
+ * documents bucket). They are not tenant data: public, official documents
+ * under the global library/ prefix, never under tenants/.
+ */
+export function libraryBucket(): string {
+  return process.env.LIBRARY_S3_BUCKET?.trim() || documentsBucket();
+}
+
+/** A key segment from an external id: letters, digits, dot, dash and underscore only. */
+function librarySegment(value: string): string {
+  return value.replace(/[^A-Za-z0-9._-]+/g, "_").replace(/^[._]+/, "").slice(0, 120) || "document";
+}
+
+/**
+ * Stores an original file the library fetched (with LIBRARY_STORE_ORIGINALS
+ * on, public domain sources only), content-addressed so every version of a
+ * document keeps its own file: library/<source>/<external id>/<sha256>.<ext>.
+ * Written only by the library worker. Returns the key.
+ */
+export async function putLibraryOriginal(params: {
+  code: string;
+  externalId: string;
+  sha256: string;
+  contentType: string;
+  extension: string;
+  bytes: Buffer;
+}): Promise<string> {
+  const key = `library/${librarySegment(params.code)}/${librarySegment(params.externalId)}/${params.sha256}.${librarySegment(params.extension)}`;
+  await s3Client().send(
+    new PutObjectCommand({
+      Bucket: libraryBucket(),
+      Key: key,
+      Body: params.bytes,
+      ContentType: params.contentType,
+      ServerSideEncryption: SERVER_SIDE_ENCRYPTION,
+    })
+  );
+  return key;
+}
+
+/** A short-lived presigned GET for a library original, shown inline. Keys outside library/ are refused. */
+export async function getLibraryOriginalUrl(key: string, contentType: string | null): Promise<string> {
+  if (!key.startsWith("library/")) throw new Error("Not a library original.");
+  const command = new GetObjectCommand({
+    Bucket: libraryBucket(),
+    Key: key,
+    ...(contentType ? { ResponseContentType: contentType } : {}),
+    ResponseContentDisposition: "inline",
+  });
+  return getSignedUrl(s3Client(), command, { expiresIn: DOWNLOAD_URL_EXPIRES_SECONDS });
+}

@@ -16,6 +16,8 @@ import {
 } from "./services/queue/document-ingest-job";
 import { STUCK_RUN_SWEEP_CRON, STUCK_RUN_SWEEP_QUEUE } from "./services/queue/stuck-run-sweep-job";
 import { registerMonitoringJobs } from "./services/queue/monitoring-worker";
+import { registerLibraryJobs, stopLibraryJobs } from "./services/library/jobs";
+import { registerEoirStatsJobs, stopEoirStatsJobs } from "./services/library/adapters/eoir-statistics/jobs";
 import {
   libreOfficeSlots,
   malwareScanSlots,
@@ -175,14 +177,27 @@ async function main() {
   });
   await boss.schedule(STUCK_RUN_SWEEP_QUEUE, STUCK_RUN_SWEEP_CRON);
 
-  // The weekly legal-update check (src/services/monitoring/,
+  // The daily legal-update check (src/services/monitoring/,
   // src/services/queue/monitoring-worker.ts): creates its own queue (one
   // check at a time), works it with its own single poller, registers the
-  // Monday schedule and logs its own "listening on" line. Its queue is not
+  // daily schedule and logs its own "listening on" line. Its queue is not
   // in QUEUES in boss.ts: monitoring-jobs.ts imports getBoss from boss.ts,
   // so the reverse import would be a cycle. boss.stop() in shutdown() stops
   // its worker along with these.
   await registerMonitoringJobs(boss);
+
+  // The library (src/services/library/jobs.ts, docs/LIBRARY.md): its daily
+  // run per source, its backfill chunks and the hourly backfill kick, each
+  // queue with its own pollers, one job per host at a time. It records the
+  // registered sources first; if it cannot (migration 0007 not applied), it
+  // logs why and stays off, and everything above keeps running.
+  await registerLibraryJobs(boss);
+
+  // EOIR court and judge statistics
+  // (src/services/library/adapters/eoir-statistics/jobs.ts): a daily check of
+  // EOIR's case data release, loaded into the migration 0008 aggregates when
+  // a new one is posted. A failure to register is logged; the rest keeps running.
+  await registerEoirStatsJobs(boss);
 
   installShutdownHandlers(boss);
   console.log(
@@ -235,6 +250,10 @@ async function shutdown(boss: PgBoss, signal: NodeJS.Signals): Promise<void> {
     `[worker] ${signal} received: taking no new jobs; waiting up to ${graceSeconds}s for jobs in progress ` +
       `(${inFlightSkillRuns.size} skill run(s), ${inFlightIngestJobs.size} upload job(s))`
   );
+  // Library runs stop fetching now and record what they stored, instead of
+  // using the grace period (they resume on their next run or chunk).
+  stopLibraryJobs();
+  stopEoirStatsJobs();
   try {
     await boss.stop({ graceful: true, timeout: graceSeconds * 1000 });
   } catch (err) {

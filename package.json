@@ -13,7 +13,12 @@
     "db:seed-skills": "tsx src/db/seed-skills.ts",
     "release": "npm run db:migrate && npm run db:seed-skills",
     "worker": "tsx watch --conditions=react-server src/worker.ts",
-    "worker:start": "node --conditions=react-server --import tsx src/worker.ts"
+    "worker:start": "node --conditions=react-server --import tsx src/worker.ts",
+    "library:probe": "tsx --conditions=react-server src/services/library/cli/probe.ts",
+    "library:db-check": "tsx --conditions=react-server src/services/library/cli/db-check.ts",
+    "library:smoke": "tsx --conditions=react-server src/services/library/cli/smoke.ts",
+    "eoir-stats:load": "tsx --conditions=react-server src/services/library/adapters/eoir-statistics/cli.ts",
+    "eoir-stats:check": "tsx --conditions=react-server src/services/library/adapters/eoir-statistics/check.ts"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^0.117.1",
@@ -24,6 +29,7 @@
     "dotenv": "^17.4.2",
     "drizzle-orm": "^0.45.2",
     "next": "16.3.1",
+    "pdfjs-dist": "6.3.289",
     "pg-boss": "^12.27.0",
     "react": "19.2.8",
     "react-dom": "19.2.8",
@@ -32,6 +38,7 @@
     "zod": "^4.4.3"
   },
   "devDependencies": {
+    "@electric-sql/pglite": "0.5.8",
     "@tailwindcss/postcss": "^4",
     "@types/node": "^20",
     "@types/react": "^19",

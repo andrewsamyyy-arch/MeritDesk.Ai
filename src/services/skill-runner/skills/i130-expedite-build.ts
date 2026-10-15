@@ -147,7 +147,7 @@ export const i130ExpediteBuild = defineSkill({
   // egov.uscis.gov (on the tool's allow list). That page is built by
   // script, so its fetched text may not carry the times; the check then
   // comes back unconfirmed in the verification log item.
-  tools: ["fetch_uscis_page", "generate_docx_i130", "render_and_qa_docx"],
+  tools: ["fetch_uscis_page", "generate_docx_i130", "render_and_qa_docx", "search_library", "lookup_library_citation", "read_library_document"],
   // A drafting skill (docs/ADDING_A_SKILL.md 2.5): the live checks, then
   // draft, render, fix, render and submit.
   maxIterations: 16,

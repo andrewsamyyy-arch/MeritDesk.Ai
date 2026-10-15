@@ -118,7 +118,7 @@ export const benchMemo = defineSkill({
   // country-conditions-research's sourced reports where they exist ("do not
   // re-derive what has already been done"); those exist only as the earlier
   // runs' reports. brief-draft's argument is its Word draft, a matter document.
-  tools: ["read_prior_skill_reports", "generate_document", "render_and_qa_docx"],
+  tools: ["read_prior_skill_reports", "generate_document", "render_and_qa_docx", "search_library", "lookup_library_citation", "read_library_document", "search_eoir_judges", "eoir_judge_profile", "query_eoir_stats"],
   // The citation table needs each authority's verification date, and the
   // self check blocks on an unverified citation, so the run retrieves the
   // authorities it cites. Search stays open (the SKILL.md names no

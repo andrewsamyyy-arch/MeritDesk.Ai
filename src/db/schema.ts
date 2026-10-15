@@ -10,6 +10,8 @@ import {
   date,
   uniqueIndex,
   index,
+  primaryKey,
+  customType,
 } from "drizzle-orm/pg-core";
 import { relations, sql } from "drizzle-orm";
 
@@ -507,6 +509,262 @@ export const legalUpdateReviews = pgTable("legal_update_reviews", {
 }, (t) => ({
   tenantIdx: index("legal_update_reviews_tenant_idx").on(t.tenantId),
   tenantItemIdx: uniqueIndex("legal_update_reviews_tenant_item_idx").on(t.tenantId, t.legalUpdateId),
+}));
+
+// ---------------------------------------------------------------------------
+// Library (src/services/library/, docs/LIBRARY.md): the app's own copy of
+// the public, official immigration-law sources (decisions, statutes,
+// regulations, manuals, guidance), collected directly from the government
+// and court sites and refreshed daily. Every table here is GLOBAL, one copy
+// for every firm, and holds no tenant or client data: any context may read
+// it, and only the library worker writes it, in service context
+// (withServiceContext). RLS enforces both, as for legal_updates
+// (src/db/migrations/0007_library.sql).
+// ---------------------------------------------------------------------------
+
+/**
+ * Whether the source's text may be stored in full. US federal government
+ * works are public domain (full text); anything not clearly public domain is
+ * link_only: metadata, a short excerpt and the official link.
+ */
+export const libraryLicenseEnum = pgEnum("library_license", ["public_domain", "link_only"]);
+
+/** A source's standing after its last run (staleness is computed from last_success_at when read). */
+export const librarySourceStatusEnum = pgEnum("library_source_status", [
+  // Registered, never run.
+  "pending",
+  // The last daily run collected everything it listed.
+  "ok",
+  // The last run finished, but some documents failed or the run's cap was reached.
+  "partial",
+  // The last run failed (listing unreadable, host unreachable, layout changed).
+  "failed",
+  // The adapter needs an API key that is not configured; it is skipped.
+  "needs_key",
+  // Turned off in the deployment's environment (LIBRARY_DISABLED_SOURCES).
+  "disabled",
+]);
+
+export const libraryPrecedentialStatusEnum = pgEnum("library_precedential_status", [
+  "precedential",
+  "non_precedential",
+  "not_applicable",
+  "unknown",
+]);
+
+/** What library_documents.text holds: the full text, an excerpt (link_only sources), or nothing (no text layer). */
+export const libraryTextKindEnum = pgEnum("library_text_kind", ["full", "excerpt", "none"]);
+
+export const libraryRunKindEnum = pgEnum("library_run_kind", ["daily", "backfill"]);
+
+export const libraryRunStatusEnum = pgEnum("library_run_status", [
+  "running",
+  "completed",
+  "partial",
+  "failed",
+  "skipped",
+  "interrupted",
+]);
+
+const tsvector = customType<{ data: string }>({
+  dataType() {
+    return "tsvector";
+  },
+});
+
+/** One collected source (one adapter in src/services/library/adapters/), with its display text and its standing. */
+export const librarySources = pgTable("library_sources", {
+  code: text("code").primaryKey(), // the adapter's code, e.g. "eoir_ag_bia_precedents"
+  groupCode: text("group_code").notNull(), // a LibraryGroupCode (src/services/library/groups.ts)
+  name: text("name").notNull(),
+  description: text("description").notNull(),
+  coverage: text("coverage").notNull(),
+  cadence: text("cadence").notNull(),
+  officialUrl: text("official_url").notNull(),
+  license: libraryLicenseEnum("license").notNull(),
+  // Why a link_only source keeps no full text (shown on /library).
+  licenseNote: text("license_note"),
+  status: librarySourceStatusEnum("status").notNull().default("pending"),
+  // A plain sentence for the status: the missing API key, what failed.
+  statusDetail: text("status_detail"),
+  lastSuccessAt: timestamp("last_success_at", { withTimezone: true }),
+  lastAttemptAt: timestamp("last_attempt_at", { withTimezone: true }),
+  lastError: text("last_error"),
+  documentCount: integer("document_count").notNull().default(0),
+  // { staleAfterHours, latestDocumentDate, lastDailyRun: { at, status, counts }, backfill: { status, done } }
+  freshness: jsonb("freshness").notNull().default(sql`'{}'::jsonb`),
+  // When the first successful daily run finished: documents a daily run finds
+  // after this feed legal_updates (the first run is the baseline, never news).
+  legalUpdatesBaselineAt: timestamp("legal_updates_baseline_at", { withTimezone: true }),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+}, (t) => ({
+  groupIdx: index("library_sources_group_idx").on(t.groupCode),
+}));
+
+/** One document as the official source publishes it: a decision, a statute or regulation section, a manual chapter, a memorandum. */
+export const libraryDocuments = pgTable("library_documents", {
+  id: uuid("id").primaryKey().defaultRandom(),
+  sourceCode: text("source_code").notNull().references(() => librarySources.code, { onDelete: "restrict" }),
+  // Stable within the source ("ID 4259", "8 CFR 1003.38", a docket and file).
+  externalId: text("external_id").notNull(),
+  docType: text("doc_type").notNull(), // LibraryDocType
+  title: text("title").notNull(),
+  // The document's own citations exactly as the source states them ("27 I&N Dec. 837 (DIR 2020)", "Interim Decision 3984").
+  citations: text("citations").array().notNull().default(sql`'{}'::text[]`),
+  court: text("court"),
+  agency: text("agency"),
+  // Dates as the source states them, parsed (YYYY-MM-DD); the stated text is in metadata.statedDates.
+  decisionDate: date("decision_date", { mode: "string" }),
+  publishedDate: date("published_date", { mode: "string" }),
+  effectiveDate: date("effective_date", { mode: "string" }),
+  editionDate: date("edition_date", { mode: "string" }),
+  // The year the source states (a citation's "(BIA 1958)"), when no full date is stated or parses.
+  documentYear: integer("document_year"),
+  precedentialStatus: libraryPrecedentialStatusEnum("precedential_status").notNull().default("unknown"),
+  // The page or file to cite (https, on the adapter's host list).
+  officialUrl: text("official_url").notNull(),
+  // The file the text was read from, after redirects, when it differs.
+  originalUrl: text("original_url"),
+  // The original file in S3 (library/<source>/...), only with LIBRARY_STORE_ORIGINALS and a public domain source.
+  originalS3Key: text("original_s3_key"),
+  originalSha256: text("original_sha256"),
+  originalContentType: text("original_content_type"),
+  // Full text for a public domain source; an excerpt for a link_only one. Never truncated for storage.
+  text: text("text").notNull(),
+  textKind: libraryTextKindEnum("text_kind").notNull().default("full"),
+  textSha256: text("text_sha256").notNull(),
+  textChars: integer("text_chars").notNull().default(0),
+  // Title and citations weighted A, metadata.summary (a headnote or syllabus
+  // the source states) B, court and agency C, the text D. Kept by the
+  // library_documents_search_vector trigger (0007), which indexes at most the
+  // first 200,000 characters of text (a tsvector is limited to 1 MB).
+  searchVector: tsvector("search_vector"),
+  // Facts the source states (volume, docket, judges, form number; summary: its
+  // headnote or syllabus, searchable); never derived guesses.
+  metadata: jsonb("metadata").notNull().default(sql`'{}'::jsonb`),
+  // How the last fetch went (validators, sizes, extraction method); not versioned.
+  fetchInfo: jsonb("fetch_info").notNull().default(sql`'{}'::jsonb`),
+  // A change signal from the listing (the adapter's fingerprint); unchanged means the document is not fetched again.
+  listingFingerprint: text("listing_fingerprint"),
+  version: integer("version").notNull().default(1),
+  firstSeenAt: timestamp("first_seen_at", { withTimezone: true }).notNull().defaultNow(),
+  lastCheckedAt: timestamp("last_checked_at", { withTimezone: true }).notNull().defaultNow(),
+  lastChangedAt: timestamp("last_changed_at", { withTimezone: true }).notNull().defaultNow(),
+  lastRunId: uuid("last_run_id"),
+  // The source no longer lists it (or marks it withdrawn); kept, flagged.
+  withdrawnAt: timestamp("withdrawn_at", { withTimezone: true }),
+  withdrawnReason: text("withdrawn_reason"),
+  // A later document that replaces it, when the source says so.
+  supersededById: uuid("superseded_by_id"),
+  supersededNote: text("superseded_note"),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+}, (t) => ({
+  sourceExternalIdx: uniqueIndex("library_documents_source_external_idx").on(t.sourceCode, t.externalId),
+  searchIdx: index("library_documents_search_idx").using("gin", t.searchVector),
+  titleTrgmIdx: index("library_documents_title_trgm_idx").using("gin", t.title.op("gin_trgm_ops")),
+  sourceDateIdx: index("library_documents_source_date_idx").on(t.sourceCode, t.decisionDate),
+  officialUrlIdx: index("library_documents_official_url_idx").on(t.officialUrl),
+  firstSeenIdx: index("library_documents_first_seen_idx").on(t.firstSeenAt),
+  // The country filter (search.ts): metadata.countryKeys @> '["honduras"]'.
+  countryKeysIdx: index("library_documents_country_keys_idx").using("gin", sql`(${t.metadata} -> 'countryKeys') jsonb_path_ops`),
+}));
+
+/** The text and metadata a document had before a change (version n is the row's state while it was version n). */
+export const libraryDocumentVersions = pgTable("library_document_versions", {
+  id: uuid("id").primaryKey().defaultRandom(),
+  documentId: uuid("document_id").notNull().references(() => libraryDocuments.id, { onDelete: "cascade" }),
+  version: integer("version").notNull(),
+  title: text("title").notNull(),
+  citations: text("citations").array().notNull().default(sql`'{}'::text[]`),
+  officialUrl: text("official_url").notNull(),
+  originalUrl: text("original_url"),
+  originalS3Key: text("original_s3_key"),
+  text: text("text").notNull(),
+  textKind: libraryTextKindEnum("text_kind").notNull(),
+  textSha256: text("text_sha256").notNull(),
+  // The replaced row's dates, precedential status and metadata.
+  metadata: jsonb("metadata").notNull().default(sql`'{}'::jsonb`),
+  validFrom: timestamp("valid_from", { withTimezone: true }).notNull(),
+  replacedAt: timestamp("replaced_at", { withTimezone: true }).notNull().defaultNow(),
+  replacedByRunId: uuid("replaced_by_run_id"),
+}, (t) => ({
+  documentVersionIdx: uniqueIndex("library_document_versions_document_version_idx").on(t.documentId, t.version),
+}));
+
+/**
+ * Normalized citations (src/services/library/citations.ts) to documents.
+ * relation "self": the document IS this authority (lookup_library_citation
+ * finds it); "cites": the document's text cites it (capped per document).
+ */
+export const libraryCitations = pgTable("library_citations", {
+  documentId: uuid("document_id").notNull().references(() => libraryDocuments.id, { onDelete: "cascade" }),
+  relation: text("relation").notNull(), // self | cites
+  normalized: text("normalized").notNull(), // "27 I&N Dec. 837", "8 U.S.C. 1158", "8 C.F.R. 1003.38"
+  kind: text("kind").notNull(), // CitationKind
+  // As written where it was found (the first occurrence).
+  raw: text("raw").notNull(),
+}, (t) => ({
+  pk: primaryKey({ columns: [t.documentId, t.relation, t.normalized] }),
+  normalizedIdx: index("library_citations_normalized_idx").on(t.normalized, t.relation),
+  normalizedTrgmIdx: index("library_citations_normalized_trgm_idx").using("gin", t.normalized.op("gin_trgm_ops")),
+}));
+
+/** One daily or backfill run of one source, with its counts and what went wrong. */
+export const libraryFetchRuns = pgTable("library_fetch_runs", {
+  id: uuid("id").primaryKey().defaultRandom(),
+  sourceCode: text("source_code").notNull().references(() => librarySources.code, { onDelete: "cascade" }),
+  kind: libraryRunKindEnum("kind").notNull(),
+  status: libraryRunStatusEnum("status").notNull().default("running"),
+  pgBossJobId: text("pg_boss_job_id"),
+  // { listed, skippedUnchanged, fetched, notModified, inserted, updated, unchanged, failed, withdrawn, legalUpdates }
+  counts: jsonb("counts").notNull().default(sql`'{}'::jsonb`),
+  notes: jsonb("notes").$type<string[]>().notNull().default(sql`'[]'::jsonb`),
+  // Per-document failures, capped: [{ externalId, url, error }].
+  failures: jsonb("failures").notNull().default(sql`'[]'::jsonb`),
+  errorMessage: text("error_message"),
+  cursorBefore: jsonb("cursor_before"),
+  cursorAfter: jsonb("cursor_after"),
+  startedAt: timestamp("started_at", { withTimezone: true }).notNull().defaultNow(),
+  finishedAt: timestamp("finished_at", { withTimezone: true }),
+}, (t) => ({
+  sourceStartedIdx: index("library_fetch_runs_source_started_idx").on(t.sourceCode, t.startedAt),
+}));
+
+/** Where a source's history walk stands, so backfill resumes chunk by chunk across restarts. */
+export const libraryBackfillState = pgTable("library_backfill_state", {
+  sourceCode: text("source_code").primaryKey().references(() => librarySources.code, { onDelete: "cascade" }),
+  // The adapter's own cursor (opaque JSON); null before the first chunk.
+  cursor: jsonb("cursor"),
+  status: text("status").notNull().default("pending"), // pending | running | complete | failed
+  chunksDone: integer("chunks_done").notNull().default(0),
+  documentsDone: integer("documents_done").notNull().default(0),
+  // Refs whose fetch failed in an earlier chunk ([{ ref, attempts, error }]), tried again before the next chunk.
+  retryRefs: jsonb("retry_refs").notNull().default(sql`'[]'::jsonb`),
+  lastChunkAt: timestamp("last_chunk_at", { withTimezone: true }),
+  completedAt: timestamp("completed_at", { withTimezone: true }),
+  lastError: text("last_error"),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+});
+
+/**
+ * HTTP validators (ETag, Last-Modified) of listing pages the adapters read
+ * with ctx.http's cached GET, saved only when the run that read the page
+ * finished, so a conditional request never hides a page a failed run did
+ * not finish processing. Keyed by source and URL: two sources may read the
+ * same listing page, and each keeps its own validators.
+ */
+export const libraryHttpCache = pgTable("library_http_cache", {
+  url: text("url").notNull(), // as the adapter requested it
+  finalUrl: text("final_url").notNull(), // where the validators belong (after redirects)
+  sourceCode: text("source_code").notNull().references(() => librarySources.code, { onDelete: "cascade" }),
+  etag: text("etag"),
+  lastModified: text("last_modified"),
+  contentSha256: text("content_sha256"),
+  checkedAt: timestamp("checked_at", { withTimezone: true }).notNull().defaultNow(),
+}, (t) => ({
+  pk: primaryKey({ columns: [t.sourceCode, t.url] }),
 }));
 
 // ---------------------------------------------------------------------------

@@ -94,6 +94,26 @@ export async function withTenantContext<T>(
 }
 
 /**
+ * Reads of the global, read-only tables (the library, src/services/library/)
+ * that are not tenant data and need no service role: a READ ONLY
+ * transaction with neither app.tenant_id nor app.is_service_role set, so
+ * only their global_read policy applies, nothing can be written through it,
+ * and no tenant table returns a row. Used by the /library pages and the
+ * skill runs' library tools.
+ */
+export async function withGlobalReadContext<T>(callback: (tx: typeof db) => Promise<T>): Promise<T> {
+  await assertDatabaseRoleEnforcesRls();
+  try {
+    return await db.transaction(
+      async (tx) => callback(tx as unknown as typeof db),
+      { accessMode: "read only" }
+    );
+  } catch (err) {
+    throw sanitizeDatabaseError(err);
+  }
+}
+
+/**
  * Escape hatch for the small set of legitimately cross-tenant server
  * operations (Clerk org-sync webhook creating a new tenant row, admin
  * scripts). Do NOT use this from request-handling code that operates on

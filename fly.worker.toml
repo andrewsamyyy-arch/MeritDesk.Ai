@@ -42,6 +42,16 @@ swap_size_mb = 1024
 #   clamscan runs at once across every job in the process.
 # - NODE_OPTIONS: the Node heap cap counted in the budget below, explicit so
 #   it does not depend on what V8 picks for the machine's memory.
+# - LIBRARY_DAILY_CONCURRENCY / LIBRARY_BACKFILL_CONCURRENCY: library daily
+#   runs and backfill chunks at once (each at most one per host); they spend
+#   most of their time waiting out the sites' crawl delays. 92 sources on
+#   about 36 hosts: four daily slots are meant to finish the daily runs
+#   inside the 01:00 to 05:00 window (check library_fetch_runs after the
+#   first days), and three backfill slots keep the long history walks (weeks
+#   on uscis.gov and foia.eoir.justice.gov) from holding up the rest.
+# - LIBRARY_PDF_CONCURRENCY / LIBRARY_PDF_MEMORY_MB: pdf.js text extractions
+#   at once, each in a worker thread whose heap is capped at this size.
+# Library backfill runs whenever LIBRARY_BACKFILL is not "paused" (docs/LIBRARY.md).
 # The per-tenant limits are counted per machine: with more than one worker
 # machine, each applies them.
 [env]
@@ -50,6 +60,10 @@ swap_size_mb = 1024
   LIBREOFFICE_CONCURRENCY = "2"
   MALWARE_SCAN_CONCURRENCY = "1"
   NODE_OPTIONS = "--max-old-space-size=1536"
+  LIBRARY_DAILY_CONCURRENCY = "4"
+  LIBRARY_BACKFILL_CONCURRENCY = "3"
+  LIBRARY_PDF_CONCURRENCY = "1"
+  LIBRARY_PDF_MEMORY_MB = "512"
 
 # Runs before this version's machines start, in a temporary machine with the
 # app's secrets: applies database migrations, then seeds any skill version
@@ -79,7 +93,17 @@ swap_size_mb = 1024
 # - LibreOffice: a few hundred MB per conversion, two at a time.
 # - freshclam (daemon): small, but it can load a newly downloaded signature
 #   database to test it, about as much as a scan, a few times a day.
-# A busy machine (4 runs, a scan and 2 conversions) peaks around 2.5 GB.
+# - The library: one pdf.js extraction at a time in its own thread (heap
+#   capped at 512 MB), and each of up to 7 library jobs holds one fetched
+#   file (PDFs up to LIBRARY_MAX_PDF_MB, 60 by default) and its text at a
+#   time; most hold a page of a few hundred KB. A few sources read larger
+#   files on purpose: the asylum procedures manual (86 MB PDF), Statutes at
+#   Large and Serial Set scans (up to 160 MB), the OMB paperwork inventory
+#   (a 104 MB XML, once at backfill), eCFR title files (up to 30 MB).
+# - The EOIR statistics load (monthly, when EOIR posts a release): a few
+#   hundred MB, mostly outside the heap, for tens of minutes.
+# A busy machine (4 runs, a scan, 2 conversions and a PDF extraction) peaks
+# around 3 GB.
 # The worst case, every one of those at its largest while freshclam tests
 # an update, goes past 4 GB; swap_size_mb above absorbs that.
 # CPU: Node's event loop (streaming, heartbeats) needs one; each conversion

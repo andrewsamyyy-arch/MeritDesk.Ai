@@ -647,6 +647,9 @@ export const vawaPacketBuild = defineSkill({
     "fill_pdf_form_vawa",
     "load_qa_gate_skill_vawa_packet_review",
     "load_qa_gate_skill_orthography_check",
+    "search_library",
+    "lookup_library_citation",
+    "read_library_document",
   ],
   // Hard Rule 3 and Sections 3.4 and 3.12 require retrieving and reading
   // authority before relying on it (statute subclauses, the eCFR, the Federal

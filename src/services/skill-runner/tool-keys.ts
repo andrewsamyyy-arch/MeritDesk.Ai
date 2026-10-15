@@ -16,6 +16,11 @@ export const TOOL_KEYS = [
   // with the firm and signer filled server-side from the firm identity, and
   // stores the filing PDF and the Word file.
   "build_fee_packet",
+  // Read-only: one immigration judge's historical record from the app's EOIR
+  // statistics (aggregates of EOIR's public case data release;
+  // src/services/library/adapters/eoir-statistics/tools.ts), with snapshot,
+  // denominators and definitions; logged.
+  "eoir_judge_profile",
   // One CFR section's current text, read through the eCFR's versioner API
   // (www.ecfr.gov/api/versioner/v1 only; the eCFR's web pages turn automated
   // clients away); every call is written to the run's verification log.
@@ -89,12 +94,24 @@ export const TOOL_KEYS = [
   // vawa-packet-build's Step 10 QA gate, exposed to the model as
   // "load_vawa_packet_review_skill": vawa-packet-review's seeded instructions.
   "load_qa_gate_skill_vawa_packet_review",
+  // Read-only: one citation looked up in the app's own library of official
+  // sources (src/services/library/), with the document's official URL and
+  // when its source was last refreshed (tools/library.ts); logged.
+  "lookup_library_citation",
   // orthography-check's corrected copy, exposed to the model as
   // "make_corrected_copy": applies the run's certain fixes to the author's own
   // file in place (a Word document via templates/orthography-check/
   // apply_corrections.py, a text file, or text pasted into the case note) and
   // stores the copy on the matter.
   "make_corrected_copy_orthography",
+  // Read-only: EOIR statistics by judge, court, nationality, custody,
+  // representation, application, appeal type and fiscal year (completions,
+  // relief grant and denial rates, Board appeals, processing times), with
+  // snapshot, filters and denominators; logged.
+  "query_eoir_stats",
+  // Read-only: one document's text from the app's library of official
+  // sources, paged, with its official URL and refresh date (tools/library.ts); logged.
+  "read_library_document",
   // Read-only: the latest completed report of each named firm skill (or of
   // every skill) on the run's own matter, with its version, date, escalation
   // flags and size-capped structured output (tools/prior-skill-reports.ts),
@@ -106,6 +123,13 @@ export const TOOL_KEYS = [
   // run's document inventory lists). Pair it with a generator key, or use it
   // alone in a review skill that must see a Word file's layout.
   "render_and_qa_docx",
+  // Read-only: immigration judges in the app's EOIR statistics by name or
+  // code and court, with EOIR's judge code; logged.
+  "search_eoir_judges",
+  // Read-only: full-text search of the app's library of official sources
+  // (decisions, statutes, regulations, manuals, guidance), each result with
+  // its official URL and its source's refresh date (tools/library.ts); logged.
+  "search_library",
 ] as const;
 
 export type ToolKey = (typeof TOOL_KEYS)[number];

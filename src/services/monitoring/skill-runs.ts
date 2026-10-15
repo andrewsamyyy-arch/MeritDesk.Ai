@@ -59,7 +59,7 @@ export async function loadRecentLegalUpdatesForSkill(
       itemType: row.itemType,
       title: row.title,
       citation: row.citation,
-      sourceLabel: sourceLabel(row.source),
+      sourceLabel: sourceLabel(row.source, row.listingFacts),
       publishedDateText: row.publishedDateText,
       retrievedOn: row.retrievedAt.toISOString().slice(0, 10),
       officialUrl: row.officialUrl,

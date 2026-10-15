@@ -279,7 +279,7 @@ export const evidenceOrganizer = defineSkill({
   // to this skill ("Hand the raw material to evidence-organizer next"), and
   // step 2 maps to claim-evaluation's elements; both exist only as those
   // runs' reports on the matter.
-  tools: ["read_prior_skill_reports", "fetch_uscis_page", "generate_document", "render_and_qa_docx"],
+  tools: ["read_prior_skill_reports", "fetch_uscis_page", "generate_document", "render_and_qa_docx", "search_library", "lookup_library_citation", "read_library_document"],
   // Limited to the filing sources of truth the SKILL.md names: the ICPM and
   // the court's pages on justice.gov (EOIR), Asylum Office practice on
   // uscis.gov. ecfr.gov is left out (its pages send automated clients to an

@@ -41,6 +41,9 @@ import { fetchEcfrSectionTool } from "./tools/eoir-filing-compliance";
 import { generateEoirWrittenPleadingsDocxTool } from "./tools/eoir-written-pleadings";
 import { fillUscisFormPdfTool, loadI90PacketReviewTool } from "./tools/i90-packet-build";
 import { loadMotionReferencesTool } from "./tools/legal-argument-research";
+import { lookupLibraryCitationTool, readLibraryDocumentTool, searchLibraryTool } from "./tools/library";
+// The EOIR statistics tools live with their data, beside the library collector that tracks EOIR's case data release.
+import { eoirJudgeProfileTool, queryEoirStatsTool, searchEoirJudgesTool } from "@/services/library/adapters/eoir-statistics/tools";
 import { makeCorrectedCopyTool } from "./tools/orthography-check";
 import {
   fillPacketBuildPdfFormTool,
@@ -904,6 +907,7 @@ export const renderAndQaDocxTool: SkillTool = {
  */
 const TOOL_REGISTRY: Record<ToolKey, SkillTool> = {
   build_fee_packet: buildFeePacketTool,
+  eoir_judge_profile: eoirJudgeProfileTool,
   fetch_ecfr_section: fetchEcfrSectionTool,
   fetch_uscis_page: { definition: fetchUscisPageTool.definition, execute: executeFetchWithLogging },
   fill_pdf_form_packet_build: fillPacketBuildPdfFormTool,
@@ -920,9 +924,14 @@ const TOOL_REGISTRY: Record<ToolKey, SkillTool> = {
   load_qa_gate_skill_i90_packet_review: loadI90PacketReviewTool,
   load_qa_gate_skill_orthography_check: loadOrthographyCheckTool,
   load_qa_gate_skill_vawa_packet_review: loadVawaPacketReviewTool,
+  lookup_library_citation: lookupLibraryCitationTool,
   make_corrected_copy_orthography: makeCorrectedCopyTool,
+  query_eoir_stats: queryEoirStatsTool,
+  read_library_document: readLibraryDocumentTool,
   read_prior_skill_reports: readPriorSkillReportsTool,
   render_and_qa_docx: renderAndQaDocxTool,
+  search_eoir_judges: searchEoirJudgesTool,
+  search_library: searchLibraryTool,
 };
 
 /** Tool keys whose results contain images (they count toward the API's per-request image rules). */
