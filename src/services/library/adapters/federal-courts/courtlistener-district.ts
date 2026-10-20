@@ -48,7 +48,7 @@ export const courtlistenerDistrictAdapter: LibrarySourceAdapter = {
   description:
     "Immigration decisions of the federal district courts filed before 2004, the years before GovInfo, found through CourtListener's search API with the immigration query and read from CourtListener's text of each opinion.",
   coverage:
-    "District court opinions matching the immigration query (the Board, immigration judges, the INS, the Act, USCIS, deportation, naturalization, removal proceedings) filed before 2004, as CourtListener holds them. Fills at the pace CourtListener's API allowance permits.",
+    "District court opinions matching the immigration query (the Board, immigration judges, the INS, the Act, USCIS, deportation, naturalization) filed before 2004, as CourtListener holds them. Fills at the pace CourtListener's API allowance permits.",
   cadence: "History only; filled as the API allowance permits",
   officialUrl: `https://${CL_HOST}/`,
   hosts: [CL_HOST],

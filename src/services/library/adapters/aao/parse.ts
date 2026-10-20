@@ -196,6 +196,8 @@ export type NpdDecisionHeader = {
   idNumber: string | null;
   /** The caption those decisions print ("MATTER OF D-E-S- INC."), as the text layer reads it. */
   matterOf: string | null;
+  /** The office whose decision was appealed, on the "FILE: ... Office: ... Date:" line of decisions before about 2015 or the "APPEAL OF ... DECISION" line after it ("CALIFORNIA SERVICE CENTER"). */
+  office: string | null;
 };
 
 /** The header facts at the top of a non-precedent decision's text (OCR text, so each is read only when it is unambiguous). */
@@ -205,11 +207,18 @@ export function parseNpdHeader(text: string): NpdDecisionHeader {
   const inReNumber = /\bIn Re:?[ \t]*(\d{5,12})\b/i.exec(head)?.[1] ?? null;
   const idNumber = /\bID#[ \t]*(\d{3,9})\b/.exec(head)?.[1] ?? null;
   const matter = /^[ \t]*MATTER OF ([A-Z0-9][A-Z0-9 .,'&()-]{0,100}?)[ \t]*$/m.exec(head)?.[1] ?? null;
+  // Only an office name in capitals that ends where the "Date:" field (or the line) does; OCR noise reads as nothing.
+  // Decisions of about 2015 to 2019 print "APPEAL OF TEXAS SERVICE CENTER DECISION" instead.
+  const office =
+    /\bOffice:[ \t]*([A-Z][A-Z .,'&-]{2,60}?)[ \t]*(?:\bDate\b|$)/m.exec(head)?.[1] ??
+    /^[ \t]*APPEAL OF ([A-Z][A-Z .,'&-]{2,60}?) DECISION[ \t]*$/m.exec(head)?.[1] ??
+    null;
   return {
     dateLine: dateLine ? oneLine(dateLine) : null,
     inReNumber,
     idNumber,
     matterOf: matter ? oneLine(matter) : null,
+    office: office && /[A-Z]{3}/.test(office) ? oneLine(office).replace(/[ ,.-]+$/, "") : null,
   };
 }
 

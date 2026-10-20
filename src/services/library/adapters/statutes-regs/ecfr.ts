@@ -10,7 +10,7 @@ import {
   type LibrarySourceAdapter,
   type UpdateListing,
 } from "../../types";
-import { cfrEntryFingerprint, listEcfrEntries, readEcfrAmendedDate, readEcfrEntry, type CfrEntry, type CfrEntryText, type CfrPartInfo } from "./ecfr-xml";
+import { amendedDateAt, cfrEntryFingerprint, listEcfrEntries, readEcfrAmendedDates, readEcfrEntry, type CfrEntry, type CfrEntryText, type CfrPartInfo } from "./ecfr-xml";
 import { parseEcfrTitles, parseEcfrVersions, type EcfrTitleInfo, type EcfrVersion } from "./parse";
 import { makeRoom, once, sharedFile, type SharedFile } from "./run-cache";
 
@@ -33,7 +33,8 @@ import { makeRoom, once, sharedFile, type SharedFile } from "./run-cache";
 //   effect, whether it was substantive, and removals).
 // - Point in time: the date of each version of a section is kept with it
 //   (metadata.versions), and the stored text is the version in force on the
-//   bulk file's "amended through" date. Earlier versions' text is not
+//   "amended through" date (AMDDATE) of the bulk file's volume that holds
+//   the section; each volume states its own. Earlier versions' text is not
 //   collected (the eCFR serves it only through the endpoints robots.txt
 //   disallows); from the day collection starts, every change is kept in
 //   library_document_versions.
@@ -84,9 +85,11 @@ export type EcfrSpec = {
   selections: readonly CfrTitleSelection[];
 };
 
+type HeldEntry = { entry: CfrEntry; xml: Buffer; text: CfrEntryText; amendedThrough: string | null };
+
 type TitleFile = {
-  amendedThrough: string | null;
-  entries: Map<string, { entry: CfrEntry; xml: Buffer; text: CfrEntryText }>;
+  /** Each section with its XML, its text and the "amended through" date of the volume it is in. */
+  entries: Map<string, HeldEntry>;
   order: string[];
   partInfo: Map<string, CfrPartInfo>;
 };
@@ -181,19 +184,24 @@ async function bulkUrl(ctx: LibraryAdapterContext, title: number): Promise<strin
 function readBulk(sel: CfrTitleSelection, response: LibraryHttpResponse): TitleFile {
   const xml = response.body.toString("utf8");
   if (!/<DLPSTEXTCLASS>/.test(xml.slice(0, 2000))) throw new LibraryLayoutError(response.url, "not a bulk eCFR XML file");
-  const amendedThrough = readEcfrAmendedDate(xml);
+  const amended = readEcfrAmendedDates(xml);
   const { entries, partInfo } = listEcfrEntries(xml, selectedParts(sel));
-  const kept = new Map<string, { entry: CfrEntry; xml: Buffer; text: CfrEntryText }>();
+  const kept = new Map<string, HeldEntry>();
   const order: string[] = [];
   for (const entry of entries) {
     if (entry.reserved || !inSelection(sel, entry.part, entry.subpart, entry.identifier)) continue;
     if (kept.has(entry.identifier)) continue;
     // Copies, so the title's whole text is not kept alive by slices of it.
-    kept.set(entry.identifier, { entry, xml: Buffer.from(xml.slice(entry.start, entry.end), "utf8"), text: readEcfrEntry(xml, entry) });
+    kept.set(entry.identifier, {
+      entry,
+      xml: Buffer.from(xml.slice(entry.start, entry.end), "utf8"),
+      text: readEcfrEntry(xml, entry),
+      amendedThrough: amendedDateAt(amended, entry.start),
+    });
     order.push(entry.identifier);
   }
   if (kept.size === 0) throw new LibraryLayoutError(response.url, `none of the selected parts of title ${sel.title} has a section`);
-  return { amendedThrough, entries: kept, order, partInfo };
+  return { entries: kept, order, partInfo };
 }
 
 async function loadTitle(
@@ -311,6 +319,10 @@ export function createEcfrAdapter(spec: EcfrSpec): LibrarySourceAdapter {
       if (loaded.notModified) throw new LibraryLayoutError(`GovInfo bulk eCFR title ${title}`, "an unconditional request was answered 304");
       const file = loaded.file.value;
       if (state.offset === 0) noteMissingParts(ctx, sel, file);
+      if (state.offset >= file.order.length) {
+        // A stale cursor (the title has fewer sections than when the walk began): the title is done.
+        return { refs: [], nextCursor: rest.length ? { titles: rest, offset: 0 } : null, progress: `Title ${title}: done (${file.order.length} sections)` };
+      }
       const ids = file.order.slice(state.offset, state.offset + CHUNK);
       const next = state.offset + CHUNK;
       return {
@@ -332,9 +344,9 @@ export function createEcfrAdapter(spec: EcfrSpec): LibrarySourceAdapter {
       if (!held) return { kind: "skip", reason: `${ref.externalId} is not in the current eCFR text of title ${sel.title} (removed, reserved or moved).` };
       const { entry, text } = held;
 
-      // The version history of this section, and the version in force on the file's "amended through" date.
+      // The version history of this section, and the version in force on its volume's "amended through" date.
       const history = await partHistory(ctx, sel, entry.part);
-      const amendedThroughIso = parseStatedDate(file.amendedThrough);
+      const amendedThroughIso = parseStatedDate(held.amendedThrough);
       const mine = history.filter((v) => v.identifier === entry.identifier).sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : 0));
       const inForce = [...mine].reverse().find((v) => !amendedThroughIso || v.date <= amendedThroughIso) ?? null;
       // The first version of a section that was already in the CFR when the eCFR's
@@ -374,7 +386,7 @@ export function createEcfrAdapter(spec: EcfrSpec): LibrarySourceAdapter {
             partSource: part?.source ?? null,
             sourceNote: text.sourceNote,
             ...(text.notes.length ? { editorialNotes: text.notes } : {}),
-            amendedThrough: file.amendedThrough,
+            amendedThrough: held.amendedThrough,
             currentVersionDate: inForce?.date ?? null,
             versions: mine.map((v) => ({ date: v.date, issueDate: v.issue_date, substantive: v.substantive, removed: v.removed })),
             ...(baseline ? { currentVersionIsRecordStart: true } : {}),
@@ -384,7 +396,7 @@ export function createEcfrAdapter(spec: EcfrSpec): LibrarySourceAdapter {
             pointInTimeNote:
               "The text is the version in force on the amended-through date. The dates of earlier and scheduled versions come from the eCFR's version record, which begins in January 2017; their text is not stored.",
             statedDates: {
-              ...(file.amendedThrough ? { amendedThrough: file.amendedThrough } : {}),
+              ...(held.amendedThrough ? { amendedThrough: held.amendedThrough } : {}),
               ...(inForce ? { currentVersion: inForce.date } : {}),
             },
             ...(entry.kind === "appendix" ? { linkNote: "The link opens the appendix's part in the eCFR." } : {}),

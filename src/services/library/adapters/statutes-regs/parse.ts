@@ -203,6 +203,22 @@ export type ConstitutionProvision = {
 
 export type ConstitutionParse = { provisions: ConstitutionProvision[]; recognized: boolean; notes: string[] };
 
+const MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+
+/**
+ * The date a ratification sentence states ("Ratification was completed on
+ * July 9, 1868.") as YYYY-MM-DD. The shared date reader takes years from
+ * 1900 on only; the amendments were ratified from 1791, so this one reads
+ * the edition's own "Month D, YYYY" for any year from 1787.
+ */
+export function ratificationDate(text: string | null): string | null {
+  const m = /\b(January|February|March|April|May|June|July|August|September|October|November|December) (\d{1,2}), (\d{4})\b/.exec(text ?? "");
+  if (!m) return null;
+  const [year, month, day] = [Number(m[3]), MONTHS.indexOf(m[1]) + 1, Number(m[2])];
+  if (year < 1787 || day > new Date(Date.UTC(year, month, 0)).getUTCDate()) return null;
+  return `${year}-${String(month).padStart(2, "0")}-${String(day).padStart(2, "0")}`;
+}
+
 const DASHES = /^-{60,}\s*$/;
 
 function reflow(lines: string[]): string[] {

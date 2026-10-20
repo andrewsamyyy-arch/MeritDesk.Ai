@@ -9,6 +9,8 @@ import {
   type FetchDocumentResult,
   type LibraryAdapterContext,
   type LibraryDocumentInput,
+  type LibraryGetOptions,
+  type LibraryHttpResponse,
   type LibrarySourceAdapter,
 } from "../../types";
 import { countryFields } from "./country";
@@ -16,6 +18,7 @@ import {
   archiveLinks,
   headlineSubject,
   metaRefreshUrl,
+  narrativeHeadingCountries,
   parseArchiveReportPage,
   parseArchiveYearLinks,
   parseSitemap,
@@ -67,12 +70,17 @@ import {
 // of the headline after the report's name, or the archive's country link),
 // with metadata.countryKey for lookups (./country.ts).
 //
-// Both sites answer automated clients with HTTP 403 ("Technical
-// Difficulties") when this collector was written, whatever the client
-// (the page layouts were read from saved copies). The collector does not
-// try to get around it: the request fails, the run fails with the site's
-// answer, and /library shows the source as failing until the sites let the
-// library's declared User-Agent through. robots.txt on both asks for 5
+// Both sites refuse the library's declared User-Agent (checked again in
+// October 2026): www.state.gov answers HTTP 403, and 2009-2017.state.gov
+// answers HTTP 200 with the same "Technical Difficulties" page in place of
+// the page asked for. The site's filter lets through clients whose
+// User-Agent starts "Mozilla/5.0" and does not contain "bot" (so a
+// User-Agent that mentions robots.txt is refused); the collector does not
+// try to get around it. The 403 fails the request, and the refusal page is
+// recognized (refusalCheck) and fails it too, so the run fails with the
+// site's answer and /library shows the source as failing until the sites
+// let the library's User-Agent through. The page layouts were checked on
+// the Internet Archive's copies of the pages. robots.txt on both asks for 5
 // seconds between requests.
 //
 // US government work: public domain, stored in full.
@@ -115,6 +123,8 @@ export type StateSeriesConfig = {
     hubText: RegExp;
     hubPath(dir: string): RegExp;
     groupedText: RegExp;
+    /** On a "Country Narratives" page only: links to grouped narratives by region (the 2004 report's "Africa", "Near East"). */
+    hubGroupedText?: RegExp;
     groupedPath(dir: string): RegExp;
   };
 };
@@ -144,12 +154,31 @@ function isCursor(value: unknown): value is Cursor {
   return false;
 }
 
+/** The page the State Department's sites serve in place of the one asked for when they refuse a client. */
+const REFUSAL_TITLE = /^\s*Technical Difficulties\s*$/i;
+
+/** Fails the request when `text` is the sites' refusal page rather than the page at `url`. */
+function refusalCheck(text: string, url: string): void {
+  if (REFUSAL_TITLE.test(pageTitle(text) ?? "")) {
+    throw new Error(
+      `${new URL(url).hostname} answered ${url} with its "Technical Difficulties" page (how the State Department's sites refuse a client) instead of the page; nothing from it was used.`
+    );
+  }
+}
+
+/** GET a page on either site as text, failing on the refusal page. */
+async function stateText(ctx: LibraryAdapterContext, url: string, options: Partial<LibraryGetOptions>): Promise<{ text: string; response: LibraryHttpResponse }> {
+  const got = await ctx.http.getText(url, options);
+  if (!got.response.notModified) refusalCheck(got.text, got.response.url);
+  return got;
+}
+
 // ---------------------------------------------------------------------------
 // www.state.gov: the sitemaps
 
 /** Every entry of the report sitemaps (only those modified since `cutoff`, when given). */
 async function reportSitemapEntries(ctx: LibraryAdapterContext, cutoff: Date | null): Promise<SitemapEntry[]> {
-  const { text } = await ctx.http.getText(SITEMAP_INDEX, { expect: "xml" });
+  const { text } = await stateText(ctx, SITEMAP_INDEX, { expect: "xml" });
   const index = parseSitemap(text);
   if (!index || index.kind !== "index") throw new LibraryLayoutError(SITEMAP_INDEX, "not a sitemap index");
   const maps = index.entries.filter((e) => {
@@ -165,7 +194,7 @@ async function reportSitemapEntries(ctx: LibraryAdapterContext, cutoff: Date | n
   for (const map of maps) {
     const modified = map.lastmod ? new Date(map.lastmod) : null;
     if (cutoff && modified && !Number.isNaN(modified.getTime()) && modified < cutoff) continue;
-    const { text: xml } = await ctx.http.getText(map.loc, { expect: "xml" });
+    const { text: xml } = await stateText(ctx, map.loc, { expect: "xml" });
     const set = parseSitemap(xml);
     if (!set || set.kind !== "urlset") throw new LibraryLayoutError(map.loc, "not a sitemap URL set");
     out.push(...set.entries);
@@ -210,7 +239,7 @@ function wwwYear(ref: DocumentRef): number {
 // 2009-2017.state.gov: the archive
 
 async function archiveYears(ctx: LibraryAdapterContext, cfg: StateSeriesConfig): Promise<ArchiveYearLink[]> {
-  const { text, response } = await ctx.http.getText(cfg.archiveIndexUrl, { expect: "html" });
+  const { text, response } = await stateText(ctx, cfg.archiveIndexUrl, { expect: "html" });
   const years = parseArchiveYearLinks(text, response.url, STATE_ARCHIVE, cfg.archiveYearIndexPath);
   if (years.length === 0) throw new LibraryLayoutError(cfg.archiveIndexUrl, "no links to the archive site's report years");
   return years;
@@ -218,10 +247,10 @@ async function archiveYears(ctx: LibraryAdapterContext, cfg: StateSeriesConfig):
 
 /** A page on the archive host, following one meta refresh (the archive's way of moving a page) when it has one. */
 async function archivePage(ctx: LibraryAdapterContext, url: string): Promise<{ text: string; url: string }> {
-  const first = await ctx.http.getText(url, { expect: "html" });
+  const first = await stateText(ctx, url, { expect: "html" });
   const refresh = metaRefreshUrl(first.text, first.response.url);
   if (refresh && refresh !== first.response.url && new URL(refresh).hostname === STATE_ARCHIVE) {
-    const next = await ctx.http.getText(refresh, { expect: "html" });
+    const next = await stateText(ctx, refresh, { expect: "html" });
     return { text: next.text, url: next.response.url };
   }
   return { text: first.text, url: first.response.url };
@@ -261,7 +290,11 @@ async function archiveYearRefs(ctx: LibraryAdapterContext, cfg: StateSeriesConfi
     for (const hub of hubs) {
       const hubPage = await archivePage(ctx, hub.url);
       countries.push(...archiveLinks(hubPage.text, hubPage.url, STATE_ARCHIVE, countryPath).map((l) => ({ link: l, on: hubPage.url })));
-      grouped.push(...archiveLinks(hubPage.text, hubPage.url, STATE_ARCHIVE, groupedPath, true).filter((l) => n.groupedText.test(l.text)).map((l) => ({ link: l, on: hubPage.url })));
+      grouped.push(
+        ...archiveLinks(hubPage.text, hubPage.url, STATE_ARCHIVE, groupedPath, true)
+          .filter((l) => n.groupedText.test(l.text) || (n.hubGroupedText?.test(l.text) ?? false))
+          .map((l) => ({ link: l, on: hubPage.url }))
+      );
     }
   }
 
@@ -274,9 +307,8 @@ async function archiveYearRefs(ctx: LibraryAdapterContext, cfg: StateSeriesConfi
     ctx.note(`${year.text}: no per-country pages; ${groups.length} grouped country-narrative document(s) collected instead.`);
     return groups.map((g) => archiveRef(year, yearTitle, g.link, /\.pdf$/i.test(new URL(g.link.url).pathname) ? "archive_grouped_pdf" : "archive_grouped_page", g.on));
   }
-  if (!cfg.narratives) throw new LibraryLayoutError(year.url, "no country pages or region pages linked");
-  ctx.note(`${year.text}: the archived report links no country narratives this collector can read; nothing collected for that year.`);
-  return [];
+  // Every archived year read when this collector was written (1999 to 2015, and 2001 to 2016 for trafficking) links one of the above.
+  throw new LibraryLayoutError(year.url, cfg.narratives ? "no country pages and no grouped country narratives linked" : "no country pages or region pages linked");
 }
 
 // ---------------------------------------------------------------------------
@@ -336,7 +368,9 @@ function archiveDocument(cfg: StateSeriesConfig, ref: DocumentRef, listing: Arch
   const page = parseArchiveReportPage(html);
   if (!page) throw new LibraryLayoutError(url, "no page heading or centre block (the archive's release template)");
   const reportName = page.reportTitle ?? yearName(listing);
-  const reportYear = statedYear(reportName) ?? listing.year;
+  // The year the archive's link to the report states ("... for 2008", "2005 Report"); the report's own name can
+  // state another year first ("Victims of Trafficking and Violence Protection Act of 2000: ... (2005 Report)").
+  const reportYear = listing.year;
   // Some archived pages head themselves with the report's name too ("2008 Human Rights Report: Democratic Republic of the Congo").
   const heading = /\breport\b[^:]*:\s*\S/i.test(page.heading) ? (headlineSubject(page.heading) ?? page.heading) : page.heading;
   const isCountry = listing.kind === "archive_country";
@@ -359,7 +393,7 @@ function archiveDocument(cfg: StateSeriesConfig, ref: DocumentRef, listing: Arch
       seriesName: cfg.seriesName,
       reportYear,
       reportName,
-      ...(isCountry ? countryFields(listing.listedText) : { countriesCovered: heading }),
+      ...(isCountry ? countryFields(listing.listedText) : { countriesCovered: heading, ...countryFields(narrativeHeadingCountries(text)) }),
       ...(listing.region ? { regionFolder: listing.region } : {}),
       ...(tier ? { tier } : {}),
       ...(page.bureau ? { bureau: page.bureau } : {}),
@@ -399,6 +433,7 @@ async function fetchStateDocument(ctx: LibraryAdapterContext, cfg: StateSeriesCo
           seriesName: cfg.seriesName,
           reportYear: listing.year,
           countriesCovered: label,
+          ...countryFields(narrativeHeadingCountries(pdf.text)),
           listedText: listing.listedText,
           site: STATE_ARCHIVE,
           listedOn: listing.listedOn,
@@ -410,7 +445,7 @@ async function fetchStateDocument(ctx: LibraryAdapterContext, cfg: StateSeriesCo
       },
     };
   }
-  const { text, response } = await ctx.http.getText(ref.url, { expect: "html", conditional: ref.known ?? null });
+  const { text, response } = await stateText(ctx, ref.url, { expect: "html", conditional: ref.known ?? null });
   if (response.notModified) return { kind: "not_modified" };
   const host = new URL(response.url).hostname;
   if (listing && listing.kind !== "www") return { kind: "document", document: archiveDocument(cfg, ref, listing, text, { response }) };
@@ -456,9 +491,11 @@ export function stateReportsAdapter(cfg: StateSeriesConfig): LibrarySourceAdapte
 
     async backfill(ctx, cursor): Promise<BackfillChunk> {
       let state: Cursor | null = isCursor(cursor) ? cursor : null;
+      // The first chunk reads the sitemaps once, for the years and for the newest year's pages.
+      let listed: DocumentRef[] | null = null;
       if (!state) {
-        const refs = wwwRefs(cfg, await reportSitemapEntries(ctx, null));
-        const years = [...new Set(refs.map(wwwYear))].sort((a, b) => b - a);
+        listed = wwwRefs(cfg, await reportSitemapEntries(ctx, null));
+        const years = [...new Set(listed.map(wwwYear))].sort((a, b) => b - a);
         if (years.length === 0) throw new LibraryLayoutError(SITEMAP_INDEX, `no ${cfg.seriesName} pages in the report sitemaps`);
         state = { phase: "www", years, offset: 0 };
       }
@@ -469,7 +506,7 @@ export function stateReportsAdapter(cfg: StateSeriesConfig): LibrarySourceAdapte
           const dirs = (await archiveYears(ctx, cfg)).map((y) => y.dir);
           return { refs: [], nextCursor: { phase: "archive", dirs, offset: 0 }, progress: `www.state.gov done; ${dirs.length} archived report year(s) next` };
         }
-        const all = wwwRefs(cfg, await reportSitemapEntries(ctx, null))
+        const all = (listed ?? wwwRefs(cfg, await reportSitemapEntries(ctx, null)))
           .filter((r) => wwwYear(r) === year)
           .sort((a, b) => a.externalId.localeCompare(b.externalId));
         if (all.length === 0) ctx.note(`The ${year} ${cfg.seriesName} is no longer in the sitemaps; skipped.`);

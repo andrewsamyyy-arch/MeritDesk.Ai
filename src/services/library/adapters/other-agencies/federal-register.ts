@@ -14,7 +14,7 @@ import { frRawText, parseFrPage, type FrDocument } from "./parse";
 
 // Federal Register documents on immigration, from the Federal Register's
 // public API (https://www.federalregister.gov/developers/documentation/api/v1),
-// which the Office of the Federal Register and GPO publish. Two searches:
+// which the Office of the Federal Register and GPO publish. Three searches:
 //
 // - the immigration agencies, every document: EOIR, USCIS, ICE, the former
 //   INS, HHS's Office of Refugee Resettlement and the Commission on
@@ -26,7 +26,14 @@ import { frRawText, parseFrPage, type FrDocument } from "./parse";
 //   immigration part of the CFR (8 CFR; 20 CFR 655 and 656; 22 CFR 40 to
 //   53; 29 CFR 501 and 503; 42 CFR 34; 45 CFR 400 and 410) or its title,
 //   action or summary is about immigration. Coast Guard safety zones and
-//   flood maps never reach the library.
+//   flood maps never reach the library;
+// - the benefit agencies whose rules decide which noncitizens may receive
+//   their benefits (HUD, USDA's Food and Nutrition Service, CMS, SSA and
+//   HHS's Administration for Children and Families), narrowed the same way
+//   to documents about noncitizens' eligibility and immigration status.
+//   hud.gov refuses automated clients (a Cloudflare block, its robots.txt
+//   included), so HUD's noncitizen rules and notices reach the library only
+//   through the Federal Register.
 //
 // Each document's text is the GPO text the Federal Register serves at its
 // raw_text_url (one request per document); its official URL is the PDF of
@@ -35,8 +42,8 @@ import { frRawText, parseFrPage, type FrDocument } from "./parse";
 //
 // - Daily: documents published since a week before the last run.
 // - Backfill: one calendar year of one search per chunk, newest year
-//   first, back to 1994 (the API's first year). A year of either search
-//   is a few hundred documents, one page of the API.
+//   first, back to 1994 (the API's first year). A year of any search is a
+//   few hundred documents, one page of the API.
 // - The API asks for no key and federalregister.gov sets no Crawl-delay.
 //
 // US government work: public domain, stored in full. The legal-update feed
@@ -101,7 +108,25 @@ const FIELDS = [
   "topics",
 ] as const;
 
-type Search = "core" | "broad";
+const BENEFIT_AGENCIES = [
+  "housing-and-urban-development-department",
+  "food-and-nutrition-service",
+  "food-and-nutrition-administration",
+  "centers-for-medicare-medicaid-services",
+  "social-security-administration",
+  "children-and-families-administration",
+] as const;
+
+const BENEFIT_TERM =
+  'noncitizen | noncitizens | alien | aliens | immigrant | immigrants | "qualified alien" | "qualified aliens" | "lawfully present" | "eligible immigration status" | "immigration status" | refugee | refugees';
+
+type Search = "core" | "broad" | "benefits";
+const SEARCHES: readonly Search[] = ["core", "broad", "benefits"];
+const SEARCH_LABEL: Record<Search, string> = {
+  core: "immigration agencies",
+  broad: "departments' immigration documents",
+  benefits: "benefit agencies' noncitizen documents",
+};
 
 function queryUrl(search: Search, from: string, to: string | null): string {
   const params = new URLSearchParams();
@@ -109,8 +134,8 @@ function queryUrl(search: Search, from: string, to: string | null): string {
   params.set("order", "newest");
   params.set("conditions[publication_date][gte]", from);
   if (to) params.set("conditions[publication_date][lte]", to);
-  for (const agency of search === "core" ? CORE_AGENCIES : BROAD_AGENCIES) params.append("conditions[agencies][]", agency);
-  if (search === "broad") params.set("conditions[term]", BROAD_TERM);
+  for (const agency of search === "core" ? CORE_AGENCIES : search === "broad" ? BROAD_AGENCIES : BENEFIT_AGENCIES) params.append("conditions[agencies][]", agency);
+  if (search !== "core") params.set("conditions[term]", search === "broad" ? BROAD_TERM : BENEFIT_TERM);
   for (const field of FIELDS) params.append("fields[]", field);
   return `${API}?${params.toString()}`;
 }
@@ -132,11 +157,19 @@ function immigrationCfr(doc: FrDocument): boolean {
   });
 }
 
+// The benefit agencies name their noncitizen rules by the statutes behind
+// them (PRWORA's Title IV, Section 214 of the Housing and Community
+// Development Act of 1980) and by "eligible status", without immigration words.
+const BENEFIT_ELIGIBILITY =
+  /PRWORA|Personal Responsibility and Work Opportunity Reconciliation Act|Section 214 of the Housing and Community Development Act|Verification of Eligible Status|eligible (?:immigration )?status|Restriction on Assistance to Noncitizens/i;
+
 /** Why a document is kept, or null to leave it out. */
-export function keepReason(doc: FrDocument): string | null {
+export function keepReason(doc: FrDocument, which: Search = "broad"): string | null {
   if ((doc.agencies ?? []).some((a) => a.slug && CORE.has(a.slug))) return "immigration agency";
   if (immigrationCfr(doc)) return "amends an immigration part of the CFR";
-  if (IMMIGRATION_TERMS.test([doc.title, doc.action ?? "", doc.abstract ?? ""].join(" "))) return "immigration subject";
+  const words = [doc.title, doc.action ?? "", doc.abstract ?? ""].join(" ");
+  if (IMMIGRATION_TERMS.test(words)) return "immigration subject";
+  if (which === "benefits" && BENEFIT_ELIGIBILITY.test(words)) return "noncitizen benefit eligibility";
   return null;
 }
 
@@ -166,8 +199,8 @@ async function search(ctx: LibraryAdapterContext, which: Search, from: string, t
     for (const doc of parsed.documents) {
       // The departments' search also returns their components' documents
       // the agencies' search already lists (a USCIS notice is also DHS's).
-      if (which === "broad" && (doc.agencies ?? []).some((a) => a.slug && CORE.has(a.slug))) continue;
-      if (which === "broad" && !keepReason(doc)) {
+      if (which !== "core" && (doc.agencies ?? []).some((a) => a.slug && CORE.has(a.slug))) continue;
+      if (which !== "core" && !keepReason(doc, which)) {
         dropped++;
         continue;
       }
@@ -178,7 +211,7 @@ async function search(ctx: LibraryAdapterContext, which: Search, from: string, t
     url = parsed.nextPageUrl;
   }
   if (url) ctx.note(`The ${which} search from ${from} has more than 20 pages; the rest waits for the next run.`);
-  if (dropped) ctx.note(`${dropped} document(s) of the departments' search left out: not about immigration.`);
+  if (dropped) ctx.note(`${dropped} document(s) of the ${SEARCH_LABEL[which]} search left out: not about immigration.`);
   return refs;
 }
 
@@ -190,7 +223,7 @@ type Cursor = { year: number; search: Search };
 
 function isCursor(value: unknown): value is Cursor {
   const c = value as Cursor;
-  return Boolean(c) && Number.isInteger(c.year) && (c.search === "core" || c.search === "broad");
+  return Boolean(c) && Number.isInteger(c.year) && SEARCHES.includes(c.search);
 }
 
 function agencyNames(doc: FrDocument): string[] {
@@ -202,9 +235,9 @@ export const federalRegisterAdapter: LibrarySourceAdapter = {
   group: "regulations",
   name: "Federal Register: immigration rules, proposed rules and notices",
   description:
-    "Rules, proposed rules, notices and presidential documents of the immigration agencies, and the immigration documents of DHS, CBP, State, Justice, Labor and CDC, with their full text, from the Federal Register's API.",
+    "Rules, proposed rules, notices and presidential documents of the immigration agencies, the immigration documents of DHS, CBP, State, Justice, Labor and CDC, and the benefit agencies' documents on noncitizens' eligibility (HUD, USDA, CMS, SSA, ACF), with their full text, from the Federal Register's API.",
   coverage:
-    "Every Federal Register document of EOIR, USCIS, ICE, the former INS, the Office of Refugee Resettlement and the Commission on Immigration Reform since 1994, and the documents of DHS, CBP, State, Justice, ETA, the Wage and Hour Division and CDC that amend an immigration part of the CFR or are about immigration.",
+    "Every Federal Register document of EOIR, USCIS, ICE, the former INS, the Office of Refugee Resettlement and the Commission on Immigration Reform since 1994; the documents of DHS, CBP, State, Justice, ETA, the Wage and Hour Division and CDC that amend an immigration part of the CFR or are about immigration; and the documents of HUD, USDA's Food and Nutrition Service, CMS, SSA and ACF about noncitizens or immigration status.",
   cadence: "Daily",
   officialUrl: "https://www.federalregister.gov/",
   hosts: HOSTS,
@@ -214,7 +247,8 @@ export const federalRegisterAdapter: LibrarySourceAdapter = {
 
   async listUpdates(ctx, since) {
     const from = isoDay(new Date((since ?? new Date(ctx.now.getTime() - 23 * 86_400_000)).getTime() - 7 * 86_400_000));
-    const refs = [...(await search(ctx, "core", from, null)), ...(await search(ctx, "broad", from, null))];
+    const refs: DocumentRef[] = [];
+    for (const which of SEARCHES) refs.push(...(await search(ctx, which, from, null)));
     const seen = new Set<string>();
     return { refs: refs.filter((r) => (seen.has(r.externalId) ? false : (seen.add(r.externalId), true))) };
   },
@@ -223,8 +257,9 @@ export const federalRegisterAdapter: LibrarySourceAdapter = {
     const thisYear = ctx.now.getUTCFullYear();
     const state: Cursor = isCursor(cursor) && cursor.year >= FIRST_YEAR && cursor.year <= thisYear ? cursor : { year: thisYear, search: "core" };
     const refs = await search(ctx, state.search, `${state.year}-01-01`, `${state.year}-12-31`);
-    const next: Cursor | null = state.search === "core" ? { year: state.year, search: "broad" } : state.year > FIRST_YEAR ? { year: state.year - 1, search: "core" } : null;
-    return { refs, nextCursor: next, progress: `${state.year}, ${state.search === "core" ? "immigration agencies" : "departments' immigration documents"}: ${refs.length} document(s)` };
+    const nextSearch = SEARCHES[SEARCHES.indexOf(state.search) + 1];
+    const next: Cursor | null = nextSearch ? { year: state.year, search: nextSearch } : state.year > FIRST_YEAR ? { year: state.year - 1, search: "core" } : null;
+    return { refs, nextCursor: next, progress: `${state.year}, ${SEARCH_LABEL[state.search]}: ${refs.length} document(s)` };
   },
 
   async fetchDocument(ctx, ref): Promise<FetchDocumentResult> {
@@ -269,7 +304,7 @@ export const federalRegisterAdapter: LibrarySourceAdapter = {
         ...(doc.presidential_document_number ? { presidentialDocumentNumber: doc.presidential_document_number } : {}),
         ...(doc.topics?.length ? { topics: doc.topics } : {}),
         federalRegisterPage: doc.html_url ?? null,
-        keptBecause: listing?.search === "broad" ? keepReason(doc) : "immigration agency",
+        keptBecause: listing?.search && listing.search !== "core" ? keepReason(doc, listing.search) : "immigration agency",
         statedDates: {
           ...(doc.publication_date ? { published: doc.publication_date } : {}),
           ...(doc.effective_on ? { effective: doc.effective_on } : {}),
@@ -284,6 +319,10 @@ export const federalRegisterAdapter: LibrarySourceAdapter = {
   legalUpdateItem(document) {
     if (PAPERWORK.test(document.title)) return null;
     const m = document.metadata ?? {};
+    // A broad search's document kept only for a word in its summary (a CMS
+    // payment rule that mentions lawfully present individuals) is held in the
+    // library but is not news for an immigration practice.
+    if (m.keptBecause === "immigration subject" && !IMMIGRATION_TERMS.test(`${document.title} ${typeof m.action === "string" ? m.action : ""}`)) return null;
     const lines = [
       typeof m.action === "string" ? `ACTION: ${m.action}` : "",
       typeof m.summary === "string" ? `SUMMARY: ${m.summary}` : "",

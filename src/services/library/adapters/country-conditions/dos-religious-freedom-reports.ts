@@ -21,6 +21,6 @@ export const dosReligiousFreedomReportsAdapter: LibrarySourceAdapter = stateRepo
   wwwPath: /^\/reports\/(\d{4})-report-on-international-religious-freedom\/(.+)$/i,
   archiveIndexUrl: "https://www.state.gov/international-religious-freedom-reports/",
   archiveYearIndexPath: /^\/j\/drl\/rls\/irf\/([^/]+)\/index\.htm$/,
-  archiveCountryPath: (dir) => new RegExp(String.raw`^/j/drl/rls/irf/${dir}/(?:(af|eap|eur|nea|sca|wha)/)?\d+\.htm$`),
+  archiveCountryPath: (dir) => new RegExp(String.raw`^/j/drl/rls/irf/${dir}/(?:(af|eap|eur|nea|sca|sa|wha)/)?\d+\.htm$`),
   archiveHubPath: (dir) => new RegExp(String.raw`^/j/drl/rls/irf/${dir}/c\d+\.htm$`),
 });

@@ -130,6 +130,34 @@ export function statedTier(text: string | null): string | null {
   return m ? m[1].replace(/\s+/g, " ").trim() : null;
 }
 
+/**
+ * The countries a grouped Trafficking in Persons narrative covers, from the
+ * heading line each country's narrative opens with: the country and its
+ * tier, alone on the line ("AFGHANISTAN (TIER 2)", "Haiti (Tier 2)",
+ * "HAITI (TIER 2 - WATCH LIST)", "CONGO, DEMOCRATIC REPUBLIC OF THE: Tier
+ * 3"). The names as written, each once, in the order of the text.
+ */
+export function narrativeHeadingCountries(text: string): string[] {
+  const out: string[] = [];
+  const heading = /^[ \t]*([A-ZÀ-Þ][\p{L}'’ ,.()&-]{1,60}?)[ \t]*(?:\([ \t]*(?:tier|special case)\b[^()\n]*\)|:[ \t]*(?:tier[ \t]+\d[\p{L} \t-]*|special case))[ \t]*$/gimu;
+  for (const m of text.matchAll(heading)) {
+    let name = m[1].trim();
+    // A heading's name has no tier in it and starts with a capital (the flag makes the class case-blind).
+    if (/\btier\b/i.test(name) || name[0] !== name[0].toUpperCase()) continue;
+    // The reports' worked example ("COUNTRY X (Tier 2 Watch List)") is not a country.
+    if (/^country [a-z]$/i.test(name)) continue;
+    // A PDF can break an inverted name over two lines ("CONGO," or "CONGO, DEMOCRATIC", then "REPUBLIC OF THE (Tier 2)").
+    if (/^(?:the|(?:democratic |islamic |people'?s )?republic of(?: the)?|federated states of|kingdom of(?: the)?)$/i.test(name)) {
+      const before = text.slice(0, m.index ?? 0).replace(/\s+$/, "");
+      const previous = /(?:^|\n)[ \t]*([^\n]{2,40})$/.exec(before)?.[1]?.trim();
+      if (!previous || !/(?:,|\b(?:democratic|islamic|people'?s|federated))$/i.test(previous)) continue;
+      name = `${previous} ${name}`;
+    }
+    if (!out.includes(name)) out.push(name);
+  }
+  return out;
+}
+
 // ---------------------------------------------------------------------------
 // The 2009-2017 archive site (2009-2017.state.gov): report years before 2016
 
@@ -260,7 +288,7 @@ export type UscirfListPage = {
   lastPage: number;
   /** The pager's "next page" link, resolved; null on the last page. */
   nextUrl: string | null;
-  /** The country names the list's country filter offers, as written. */
+  /** The country names the list's country filter offers, as written (its non-country entries left out). */
   countries: string[];
 };
 
@@ -288,7 +316,8 @@ export function parseUscirfList(html: string, pageUrl: string): UscirfListPage |
   }
   const countries = [...html.matchAll(/<div\b[^>]*data-target="country"[^>]*>([^<]*)/gi)]
     .map((m) => inlineText(m[1]))
-    .filter((c) => c && !/^all countries$/i.test(c));
+    // The filter also offers "All Countries", "Entities of Particular Concern (EPC)" and "Others", which are not countries.
+    .filter((c, i, all) => c && !/^(?:all countries|others?|entities\b.*)$/i.test(c) && all.indexOf(c) === i);
   return { items, ...pagerLinks(html, pageUrl), countries };
 }
 
@@ -297,8 +326,8 @@ export type UscirfPublication = {
   descriptionHtml: string | null;
   /** The page's "View PDF" button. */
   pdfHref: string | null;
-  /** The first PDF the description links, for pages without the button (older annual report chapters). */
-  descriptionPdfHref: string | null;
+  /** The PDFs the description links (href as written, link text), each once: older pages link their file, or a run of annual report chapters, there. */
+  descriptionPdfs: { href: string; text: string }[];
 };
 
 /** A publication page: the hero title, the description and the "View PDF" link; null without the main content block. */
@@ -308,24 +337,16 @@ export function parseUscirfPublication(html: string): UscirfPublication | null {
   const description = sliceFrom(main, /<div\b[^>]*class="full-content"[^>]*>/i, [/<a\b[^>]*class="[^"]*single-cta-btn/i, /<div\b[^>]*id="block-taxonomytermview"/i]);
   const button = /<a\b([^>]*class="[^"]*single-cta-btn[^"]*"[^>]*)>/i.exec(main);
   const buttonHref = button ? attrValue(button[1], "href") : null;
-  const inDescription = description ? anchors(description).find((a) => /\.pdf(?:$|[?#])/i.test(a.href)) : undefined;
+  const descriptionPdfs = (description ? anchors(description) : [])
+    .filter((a) => /\.pdf(?:$|[?#])/i.test(a.href))
+    .map((a) => ({ href: a.href.trim(), text: a.text.replace(/\s+/g, " ").trim() }))
+    .filter((a, i, all) => all.findIndex((b) => b.href === a.href) === i);
   return {
     title: elementText(html, /<h1\b[^>]*class="[^"]*internal-hero-title[^"]*"[^>]*>/i, "h1"),
     descriptionHtml: description,
     pdfHref: buttonHref && /\.pdf(?:$|[?#])/i.test(buttonHref) ? buttonHref : null,
-    descriptionPdfHref: inDescription?.href ?? null,
+    descriptionPdfs,
   };
-}
-
-/** The country among `countries` whose name opens `title` (longest match first); null when none does. */
-export function countryOpeningTitle(title: string, countries: readonly string[]): string | null {
-  const t = title.toLowerCase();
-  const sorted = [...countries].sort((a, b) => b.length - a.length);
-  for (const c of sorted) {
-    const name = c.trim().toLowerCase();
-    if (name && t.startsWith(name) && !/[a-z]/.test(t.charAt(name.length))) return c.trim();
-  }
-  return null;
 }
 
 // ---------------------------------------------------------------------------

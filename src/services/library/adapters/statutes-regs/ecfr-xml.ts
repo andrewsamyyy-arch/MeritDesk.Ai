@@ -51,10 +51,33 @@ function stripTags(fragment: string): string {
   return decodeXmlEntities(fragment.replace(/<[^>]*>/g, " ")).replace(/\s+/g, " ").trim();
 }
 
-/** The "amended through" date the file states in its first AMDDATE ("Oct. 1, 2026"); null when it has none. */
-export function readEcfrAmendedDate(xml: string): string | null {
-  const m = /<AMDDATE>([\s\S]*?)<\/AMDDATE>/.exec(xml.slice(0, 20_000));
-  return m ? stripTags(m[1]) || null : null;
+export type EcfrAmendedDate = { at: number; text: string };
+
+/**
+ * The "amended through" dates the file states ("Oct. 9, 2026"), one AMDDATE
+ * per volume, each with its position. A title printed in several volumes
+ * gives each volume its own date (21 CFR volume 1 can say Sept. 8 while the
+ * volume holding part 1308 says Oct. 9), so a section takes the date of the
+ * volume it is in (amendedDateAt), never the file's first.
+ */
+export function readEcfrAmendedDates(xml: string): EcfrAmendedDate[] {
+  const out: EcfrAmendedDate[] = [];
+  const re = /<AMDDATE>([\s\S]*?)<\/AMDDATE>/g;
+  for (let m = re.exec(xml); m; m = re.exec(xml)) {
+    const text = stripTags(m[1]);
+    if (text) out.push({ at: m.index, text });
+  }
+  return out;
+}
+
+/** The AMDDATE of the volume a position is in: the last one stated before it; null when none is. */
+export function amendedDateAt(dates: readonly EcfrAmendedDate[], position: number): string | null {
+  let found: string | null = null;
+  for (const d of dates) {
+    if (d.at > position) break;
+    found = d.text;
+  }
+  return found;
 }
 
 /** The section number in a DIV8's N: "§ 1003.38" gives "1003.38". */

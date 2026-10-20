@@ -1,6 +1,6 @@
 import { LibraryLayoutError, type BackfillChunk, type DocumentRef, type FetchDocumentResult, type LibraryAdapterContext, type LibrarySourceAdapter } from "../../types";
 import { fetchPdf, fingerprintOf, isMissing, isTooLarge, readSitemap } from "./common";
-import { actImmigrationTerms, govinfoHtmlText, isCommemorative, knownImmigrationActs, parseCommitteeReportMods, parseStatuteVolumeMods, type StatuteGranule } from "./parse";
+import { classifyStatuteLaw, govinfoHtmlText, parseCommitteeReportMods, parseStatuteVolumeMods, type StatuteGranule } from "./parse";
 import type { SitemapEntry } from "./parse";
 
 // The legislative history of the Immigration and Nationality Act from its
@@ -13,9 +13,9 @@ import type { SitemapEntry } from "./parse";
 //   approval, the committee reports and bills its legislative-history note
 //   names, and the PDF of the law as printed. A public law is kept when its
 //   title, a long title or a short title uses an immigration term
-//   (./parse.ts, actImmigrationTerms), or a short title or name-index
-//   title names one of the
-//   immigration Acts whose names use none (knownImmigrationActs: the REAL ID
+//   (./parse.ts, classifyStatuteLaw), or a short title or name-index
+//   title is one of the immigration Acts whose names use none
+//   (knownImmigrationActs: the REAL ID
 //   Act, NACARA, the trafficking and violence-against-women laws that made
 //   the T and U visas, and others); private laws ("for the relief of")
 //   and commemorative resolutions are left out. The document is the law's
@@ -38,7 +38,8 @@ import type { SitemapEntry } from "./parse";
 //   the one a MODS record states.
 // - Daily: the STATUTE sitemap index, then the year sitemaps (1952 to 2007)
 //   and volumes whose lastmod moved since the last run (the volumes are
-//   printed; GovInfo rarely touches them). Backfill: the same volumes,
+//   printed; GovInfo rarely touches them); the first daily run lists
+//   nothing, the history being the backfill's. Backfill: the same volumes,
 //   newest first, VOLUMES_PER_CHUNK per chunk.
 //
 // US government works: public domain, stored in full.
@@ -131,16 +132,15 @@ async function readVolume(ctx: LibraryAdapterContext, packageId: string, reports
   if (publicLaws.length === 0) throw new LibraryLayoutError(url, "no PUBLICLAW granules in the volume record");
   const refs: DocumentRef[] = [];
   for (const g of publicLaws) {
-    const ownTerms = actImmigrationTerms([g.title, ...g.longTitles].join("\n"));
-    const terms = ownTerms.length ? ownTerms : [...new Set([...actImmigrationTerms([...g.shortTitles, ...g.indexTitles].join("\n")), ...knownImmigrationActs([g.title, ...g.shortTitles, ...g.indexTitles])])];
-    if (terms.length === 0 || isCommemorative(g.title)) continue;
+    const law = classifyStatuteLaw(g);
+    if (!law) continue;
     if (!g.links.pdf) {
       ctx.note(`${g.accessId} (${g.title}): the volume record links no PDF; left out.`);
       continue;
     }
     // Reports only for a law that is itself on immigration (see the file comment).
-    const lawReports = ownTerms.length ? g.reports : [];
-    const listing: ActListing = { kind: "act", packageId, granule: g, matchedTerms: terms, reportIds: lawReports.map(reportId) };
+    const lawReports = law.ownTitle ? g.reports : [];
+    const listing: ActListing = { kind: "act", packageId, granule: g, matchedTerms: law.terms, reportIds: lawReports.map(reportId) };
     refs.push({
       externalId: g.accessId,
       url: g.links.pdf,
@@ -308,12 +308,18 @@ export const govinfoInaLegislativeHistoryAdapter: LibrarySourceAdapter = {
 
   async listUpdates(ctx, since) {
     const years = await readIndex(ctx);
+    if (!since) {
+      // The first daily run would otherwise read every volume record (56 large MODS files) and
+      // fetch hundreds of scanned laws: that is the backfill's work, paced in chunks.
+      ctx.note("The volumes are read by the backfill; the daily run follows the volumes GovInfo changes after it.");
+      return { refs: [] };
+    }
     const reports = new Map<string, DocumentRef>();
     const refs: DocumentRef[] = [];
     for (const year of years) {
-      if (since && year.lastmod && new Date(year.lastmod) <= since) continue;
+      if (year.lastmod && new Date(year.lastmod) <= since) continue;
       for (const p of await readYear(ctx, year.loc)) {
-        if (since && p.lastmod && new Date(p.lastmod) <= since) continue;
+        if (p.lastmod && new Date(p.lastmod) <= since) continue;
         refs.push(...(await readVolume(ctx, p.packageId, reports)));
       }
     }

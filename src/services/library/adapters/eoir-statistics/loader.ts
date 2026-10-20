@@ -70,7 +70,12 @@ export async function aggregateRelease(http: LibraryHttp, current: CurrentReleas
       },
     });
     const counts = await aggregator.consume(name, streamLines(chunks, { complete: prefix === undefined || prefix >= entry.compressedSize }));
-    options.log?.(`${CASE_TABLES[name]}: ${counts.rows} rows (${counts.used} used, ${counts.malformed} malformed) in ${Math.round((Date.now() - started) / 1000)} s`);
+    // Memory after each table, so a full load shows its real footprint (the counts' indexes are typed arrays, outside the V8 heap).
+    const mem = process.memoryUsage();
+    const mb = (n: number) => Math.round(n / (1024 * 1024));
+    options.log?.(
+      `${CASE_TABLES[name]}: ${counts.rows} rows (${counts.used} used, ${counts.malformed} malformed) in ${Math.round((Date.now() - started) / 1000)} s; memory: rss ${mb(mem.rss)} MB, heap ${mb(mem.heapUsed)} MB, array buffers ${mb(mem.arrayBuffers)} MB`
+    );
   }
   return aggregator.result();
 }

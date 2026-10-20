@@ -216,10 +216,10 @@ async function letterRefs(ctx: LibraryAdapterContext): Promise<DocumentRef[]> {
 }
 
 /** Whether a letter's date falls within a year of the fiscal year its number names ("25-03": FY 2025, October 2024 to September 2025). */
-function plausibleLetterDate(iso: string | null, number: string): boolean {
+function plausibleLetterDate(iso: string | null, number: string, now: Date): boolean {
   if (!iso) return false;
   const yy = Number(number.slice(0, 2));
-  const fy = 2000 + yy > new Date().getUTCFullYear() + 1 ? 1900 + yy : 2000 + yy;
+  const fy = 2000 + yy > now.getUTCFullYear() + 1 ? 1900 + yy : 2000 + yy;
   const year = Number(iso.slice(0, 4));
   return year >= fy - 2 && year <= fy + 1;
 }
@@ -251,7 +251,7 @@ export const orrRefugeeLettersAdapter: LibrarySourceAdapter = {
     const result = await fetchGuidePage(ctx, ref, "policy_memorandum");
     if (result.kind !== "document") return result;
     const listed = parseShortUsDate(listing.dateText, ctx.now);
-    const date = plausibleLetterDate(listed, listing.number) ? listed : null;
+    const date = plausibleLetterDate(listed, listing.number, ctx.now) ? listed : null;
     const doc = result.document;
     return {
       kind: "document",

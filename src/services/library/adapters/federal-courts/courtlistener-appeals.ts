@@ -95,7 +95,7 @@ export const courtlistenerAppealsAdapter: LibrarySourceAdapter = {
   description:
     "Immigration opinions of the First through Eleventh and D.C. Circuits that GovInfo does not hold: each circuit's history before its first year on GovInfo, and the First, Second and Ninth Circuits' unpublished dispositions, found through CourtListener's search API and read from the court's own file where CourtListener links one.",
   coverage:
-    "Opinions matching the immigration query (the Board, immigration judges, the INS, the Act, USCIS, deportation, naturalization, removal proceedings) filed before each circuit's first year on GovInfo (1920s onward, as CourtListener holds them), and the First, Second and Ninth Circuits' unpublished ones since. Fills at the pace CourtListener's API allowance permits.",
+    "Opinions matching the immigration query (the Board, immigration judges, the INS, the Act, USCIS, deportation, naturalization) filed before each circuit's first year on GovInfo (1920s onward, as CourtListener holds them), and the First, Second and Ninth Circuits' unpublished ones since. Fills at the pace CourtListener's API allowance permits.",
   cadence: "Daily (unpublished dispositions); history as the API allowance permits",
   officialUrl: `https://${CL_HOST}/`,
   hosts: [CL_HOST, ...new Set(CIRCUITS.flatMap((c) => c.hosts))],

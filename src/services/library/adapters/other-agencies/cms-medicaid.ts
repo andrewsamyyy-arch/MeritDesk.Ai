@@ -34,10 +34,14 @@ function wanted(e: FpgEntry): boolean {
   return WANTED.test(e.title) || e.topics.some((t) => /^Citizenship$/i.test(t));
 }
 
-async function readPage(ctx: LibraryAdapterContext, page: number): Promise<{ refs: DocumentRef[]; lastPage: number | null; seen: number }> {
+async function readPage(ctx: LibraryAdapterContext, page: number): Promise<{ refs: DocumentRef[]; lastPage: number | null; seen: number; pastEnd: boolean }> {
   const url = pageUrl(page);
   const { text, response } = await cachedPage(ctx, url);
   const { entries, lastPage } = parseFpgListing(text, response.url);
+  // A page past the end (a backfill cursor the listing has shrunk under)
+  // still shows the pager, with no entries; any other empty page, and the
+  // first page empty, is a layout the parser does not read.
+  if (entries.length === 0 && page > 0 && lastPage !== null) return { refs: [], lastPage, seen: 0, pastEnd: true };
   if (entries.length === 0) throw new LibraryLayoutError(url, "no guidance entries (accordion items with a date and links)");
   const refs: DocumentRef[] = [];
   for (const e of entries.filter(wanted)) {
@@ -54,7 +58,7 @@ async function readPage(ctx: LibraryAdapterContext, page: number): Promise<{ ref
       listing: { ...e, listedOn: url } satisfies Listing,
     });
   }
-  return { refs, lastPage, seen: entries.length };
+  return { refs, lastPage, seen: entries.length, pastEnd: false };
 }
 
 export const cmsMedicaidImmigrantAdapter: LibrarySourceAdapter = {
@@ -84,12 +88,21 @@ export const cmsMedicaidImmigrantAdapter: LibrarySourceAdapter = {
     for (; page < start + PAGES_PER_CHUNK; page++) {
       if (last !== null && page > last) break;
       const read = await readPage(ctx, page);
+      if (read.pastEnd) {
+        ctx.note(`Listing page ${page + 1} has no entries: the listing now ends before it, so the history walk is complete.`);
+        last = page - 1;
+        break;
+      }
       refs.push(...read.refs);
       seen += read.seen;
       last = read.lastPage ?? page;
     }
     const done = last === null || page > last;
-    return { refs, nextCursor: done ? null : { offset: page }, progress: `listing pages ${start + 1} to ${page} of ${last === null ? "?" : last + 1}: ${refs.length} immigrant eligibility entries of ${seen}` };
+    const progress =
+      page > start
+        ? `listing pages ${start + 1} to ${page} of ${last === null ? "?" : last + 1}: ${refs.length} immigrant eligibility entries of ${seen}`
+        : `listing page ${start + 1} is past the end of the listing: nothing left to walk`;
+    return { refs, nextCursor: done ? null : { offset: page }, progress };
   },
   async fetchDocument(ctx, ref): Promise<FetchDocumentResult> {
     const listing = ref.listing as Listing | undefined;

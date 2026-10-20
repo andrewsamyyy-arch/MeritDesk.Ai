@@ -97,6 +97,8 @@ export const uscisAaoAdoptedAdapter: LibrarySourceAdapter = {
     if (pdf.truncated) ctx.note(`${ref.externalId}: only the first ${pdf.pagesRead} page(s) of ${pdf.pageCount} were read (size caps).`);
     const hasText = pdf.pagesWithText > 0;
     const textNote = textLayerNote(pdf.pageCount, pdf.pagesWithText);
+    // The cover memorandum's number ("PM-602-0177"), printed at the top of its first page, for a lookup by memorandum.
+    const memo = /\bPM-\d{3}-\d{4}(?:\.\d{1,2})?\b/.exec(pdf.text.split("[Page 2]")[0].slice(0, 3000))?.[0] ?? null;
     // "overruled by Matter of Vazquez, Adopted Decision 07-0006 (...)": the superseding decision is on this page too.
     const by = listing.supersededText ? /Adopted Decision\s+(\d{2,4}-\d{2,4})/i.exec(listing.supersededText)?.[1] : undefined;
     return {
@@ -106,7 +108,7 @@ export const uscisAaoAdoptedAdapter: LibrarySourceAdapter = {
         docType: "decision",
         title: listing.name,
         // The page's citation, and the designation on its own (as the page writes it) for a lookup by designation.
-        citations: [listing.citation, `Adopted Decision ${listing.designation}`],
+        citations: [listing.citation, `Adopted Decision ${listing.designation}`, ...(memo ? [memo] : [])],
         court: "Administrative Appeals Office",
         agency: "U.S. Citizenship and Immigration Services",
         decisionDate: parseStatedDate(listing.dateText),
@@ -117,6 +119,7 @@ export const uscisAaoAdoptedAdapter: LibrarySourceAdapter = {
         textKind: hasText ? "full" : "none",
         metadata: {
           designation: `Adopted Decision ${listing.designation}`,
+          ...(memo ? { policyMemorandumNumber: memo } : {}),
           listedCitation: listing.citation,
           listedName: listing.name,
           listStatus: listing.superseded ? "superseded" : "current",

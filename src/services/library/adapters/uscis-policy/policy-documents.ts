@@ -161,7 +161,9 @@ export const uscisPolicyDocumentsAdapter: LibrarySourceAdapter = {
     const text = pdf.pagesWithText > 0 ? pdf.text : "";
     const header = parseMemoHeader(text);
     const kind = KINDS[listing?.folder ?? ""] ?? { label: "Document", docType: "other" as const };
-    const supersedes = supersessionStatements(text, header.number);
+    // Only a memorandum's own statements of what it replaces: in a court order
+    // or opinion, "vacated" and "rescinded" describe the litigation instead.
+    const supersedes = header.number || header.subject ? supersessionStatements(text, header.number) : [];
     return {
       kind: "document",
       document: {

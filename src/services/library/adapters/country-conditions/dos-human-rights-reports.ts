@@ -20,6 +20,7 @@ export const dosHumanRightsReportsAdapter: LibrarySourceAdapter = stateReportsAd
   wwwPath: /^\/reports\/(\d{4})-country-reports-on-human-rights-practices\/(.+)$/i,
   archiveIndexUrl: "https://www.state.gov/reports-bureau-of-democracy-human-rights-and-labor/country-reports-on-human-rights-practices/",
   archiveYearIndexPath: /^\/j\/drl\/rls\/hrrpt\/([^/]+)\/index\.htm$/,
-  archiveCountryPath: (dir) => new RegExp(String.raw`^/j/drl/rls/hrrpt/${dir}/(?:(af|eap|eur|nea|sca|wha)/)?\d+\.htm$`),
-  archiveHubPath: (dir) => new RegExp(String.raw`^/j/drl/rls/hrrpt/${dir}/c\d+\.htm$`),
+  archiveCountryPath: (dir) => new RegExp(String.raw`^/j/drl/rls/hrrpt/${dir}/(?:(af|eap|eur|nea|sca|sa|wha)/)?\d+\.htm$`),
+  // Region pages: "c<number>.htm" (1999, 2001 to 2004), or a region folder's index (2000, where South Asia is "sa").
+  archiveHubPath: (dir) => new RegExp(String.raw`^/j/drl/rls/hrrpt/${dir}/(?:c\d+\.htm|(?:af|eap|eur|nea|sca|sa|wha)/index\.htm)$`),
 });

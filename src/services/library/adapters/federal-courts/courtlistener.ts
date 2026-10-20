@@ -50,9 +50,15 @@ export const DAILY_RESERVE = 20;
 /**
  * The immigration query (CourtListener's search syntax, quoted phrases
  * OR'ed): the Board and immigration judges, the INS and its predecessors'
- * officers, the Act, USCIS, deportation and naturalization, and removal
- * proceedings. It matches the opinion's full text, so it also finds
- * criminal and habeas cases that turn on an immigration question.
+ * officers, the Act, USCIS, deportation and naturalization. It matches the
+ * opinion's full text, so it also finds criminal and habeas cases that
+ * turn on an immigration question.
+ *
+ * Not "removal proceedings": tried live (October 2026), every opinion it
+ * added beyond the other terms was a civil case removed from state court
+ * (14 of 633 in eleven district courts, 1990 to 2003; 6 of 57 in the Fifth
+ * Circuit before 1936), and it added none in the Ninth Circuit's 2026
+ * opinions, where removal cases always name the Board or the Act.
  */
 export const IMMIGRATION_QUERY = [
   '"Board of Immigration Appeals"',
@@ -63,7 +69,6 @@ export const IMMIGRATION_QUERY = [
   '"Bureau of Immigration"',
   '"Immigration Act"',
   '"Citizenship and Immigration Services"',
-  '"removal proceedings"',
   "deportation",
   // Not the bare word: CourtListener stems it, and "naturalization" then
   // matches "national origin" in employment cases.

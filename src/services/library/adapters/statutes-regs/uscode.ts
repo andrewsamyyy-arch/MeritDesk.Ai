@@ -226,7 +226,9 @@ export function createUscTitleAdapter(spec: UscTitleSpec): LibrarySourceAdapter 
       return {
         refs: slice.map((entry) => refFor(spec, file, entry, listing)),
         nextCursor: next < file.entries.length ? { release: state.release, offset: next } : null,
-        progress: `Title ${spec.title} at release point ${release.page.releasePoint}: sections ${state.offset + 1} to ${state.offset + slice.length} of ${file.entries.length}`,
+        progress: slice.length
+          ? `Title ${spec.title} at release point ${release.page.releasePoint}: sections ${state.offset + 1} to ${state.offset + slice.length} of ${file.entries.length}`
+          : `Title ${spec.title} at release point ${release.page.releasePoint}: done (${file.entries.length} sections)`,
       };
     },
 

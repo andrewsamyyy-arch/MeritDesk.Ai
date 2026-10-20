@@ -8,7 +8,7 @@ import {
   type LibraryHttpResponse,
   type LibrarySourceAdapter,
 } from "../../types";
-import { parseConstitutionText, parseGovInfoMods, type ConstitutionProvision, type GovInfoMods } from "./parse";
+import { parseConstitutionText, parseGovInfoMods, ratificationDate, type ConstitutionProvision, type GovInfoMods } from "./parse";
 import { once, rememberFile, sharedFile } from "./run-cache";
 
 // The Constitution of the United States, from the Government Publishing
@@ -156,7 +156,7 @@ export const govinfoConstitutionAdapter: LibrarySourceAdapter = {
     const { response, value: edition } = loaded.file;
     const p = edition.provisions.get(listing.id);
     if (!p) return { kind: "skip", reason: `${listing.id} is not in the edition's text.` };
-    const ratified = p.ratificationCompletedText ? parseStatedDate(p.ratificationCompletedText) : null;
+    const ratified = ratificationDate(p.ratificationCompletedText);
     return {
       kind: "document",
       document: {

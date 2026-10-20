@@ -507,7 +507,9 @@ export type PomsSection = {
 /** One POMS section page: <title> "SSA - POMS: SI 00502.100 - Basic SSI Alien Eligibility Requirements - 11/30/2023", its effective dates, transmittal and body. */
 export function parsePomsSection(html: string): PomsSection | null {
   const pageTitle = /<title>([\s\S]*?)<\/title>/i.exec(html)?.[1];
-  const t = pageTitle ? /^SSA - POMS:\s*([A-Z]{2}\s+[A-Z]{0,4}\d{5}\.\d{3})\s+-\s+(.+?)(?:\s+-\s+\d{2}\/\d{2}\/\d{4})?\s*$/.exec(decodeEntities(pageTitle).replace(/\s+/g, " ").trim()) : null;
+  // The <title> escapes the section title's own entities a second time ("&amp;mdash;").
+  const titleText = pageTitle ? decodeEntities(decodeEntities(pageTitle)).replace(/\s+/g, " ").trim() : null;
+  const t = titleText ? /^SSA - POMS:\s*([A-Z]{2}\s+[A-Z]{0,4}\d{5}\.\d{3})\s+-\s+(.+?)(?:\s+-\s+\d{2}\/\d{2}\/\d{4})?\s*$/.exec(titleText) : null;
   const body = /id="divBody"[^>]*>([\s\S]*?)<!--divBody-->/i.exec(html)?.[1];
   if (!t || !body) return null;
   const effective = /Effective Dates:(?:&nbsp;|\s)*([^<]+)</i.exec(body)?.[1];
@@ -666,6 +668,58 @@ export function parseIcrDocuments(html: string, pageUrl: string): { recognized: 
     }
   }
   return { recognized: true, documents };
+}
+
+export type IcrPage = {
+  referenceNumber: string | null;
+  status: string | null;
+  agency: string | null;
+  agencyTrackingNumber: string | null;
+  title: string | null;
+  collectionType: string | null;
+  reviewType: string | null;
+  conclusionAction: string | null;
+  /** MM/DD/YYYY as printed. */
+  conclusionDate: string | null;
+  receivedDate: string | null;
+  abstract: string | null;
+  /** The IC list's form numbers ("I-130"), once each. */
+  formNumbers: string[];
+};
+
+/**
+ * A PRAViewICR page's labeled facts ("<label>Status:</label> Historical
+ * Active") and its IC list's form numbers. The PRA XML reports of pending
+ * and concluded reviews carry no abstract, status, type or forms; the page
+ * states them. Contacts are not read.
+ */
+export function parseIcrPage(html: string): IcrPage | null {
+  if (!/<label>\s*ICR Reference No:\s*<\/label>/i.test(html)) return null;
+  const field = (label: string): string | null => {
+    const re = new RegExp(`<label>\\s*${label}\\s*</label>([\\s\\S]*?)(?=<label>|</td>)`, "i");
+    const m = re.exec(html);
+    return m ? inlineText(m[1].replace(/<br\s*\/?>/gi, " ")).replace(/ /g, " ").trim() || null : null;
+  };
+  const formNumbers: string[] = [];
+  const icTable = /<th>\s*IC Title\s*<\/th>\s*<th>\s*Form No\.\s*<\/th>([\s\S]*?)<\/table>/i.exec(html)?.[1] ?? "";
+  for (const row of tableRows(icTable)) {
+    const form = row[1] !== undefined ? inlineText(row[1]) : "";
+    for (const f of form.split(/\s*,\s*/)) if (f && !formNumbers.includes(f)) formNumbers.push(f);
+  }
+  return {
+    referenceNumber: field("ICR Reference No:"),
+    status: field("Status:"),
+    agency: field("Agency/Subagency:"),
+    agencyTrackingNumber: field("Agency Tracking No:"),
+    title: field("Title:"),
+    collectionType: field("Type of Information Collection:"),
+    reviewType: field("Type of Review Request:"),
+    conclusionAction: field("OIRA Conclusion Action:"),
+    conclusionDate: field("Conclusion Date:"),
+    receivedDate: field("Date Received in OIRA:"),
+    abstract: field("Abstract:"),
+    formNumbers,
+  };
 }
 
 // ---------------------------------------------------------------------------

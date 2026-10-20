@@ -1,5 +1,6 @@
 // Oversight and research reports (GAO, CRS, DHS OIG), INA legislative history, and treaties and international guidance.
 import type { LibrarySourceAdapter } from "../../types";
+import { congressTreatiesAdapter } from "./congress-treaties";
 import { crsReportsAdapter } from "./crs-reports";
 import { dhsOigReportsAdapter } from "./dhs-oig-reports";
 import { gaoReportsAdapter } from "./gao-reports";
@@ -15,5 +16,6 @@ export const reportsHistoryTreatiesAdapters: readonly LibrarySourceAdapter[] = [
   dhsOigReportsAdapter,
   govinfoInaLegislativeHistoryAdapter,
   unTreatiesAdapter,
+  congressTreatiesAdapter,
   unhcrHandbookAdapter,
 ];

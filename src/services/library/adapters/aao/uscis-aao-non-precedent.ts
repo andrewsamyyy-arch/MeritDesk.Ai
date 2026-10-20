@@ -31,10 +31,12 @@ import { fileIdDate, parseNpdHeader, parseNpdListing, textLayerNote, type NpdFor
 // each month within a topic. A partition still over 100 rows at the month
 // level (bond breaches in the mid-2000s, T visa applications in January
 // and March 2026: 151 rows gave 139) is read page by page, with pages of
-// 100 and then of 25, and a note says how many of its rows could be listed.
-// When the topics (or months) of a partition add up to fewer rows than the
-// partition itself, the rest are in no topic, and the partition is read page
-// by page in the same way. The queries are those the page's own filter form
+// 100 and then of 25, and a note says how many of its rows could be listed;
+// what one chunk cannot take of it waits in the cursor as refs, so its pages
+// are read once. When the topics (or months) of a partition add up to fewer
+// rows than the partition itself, the rest are in no topic, and the
+// partition is scanned through its pages of 100, one page per step (it can
+// hold thousands of rows). The queries are those the page's own filter form
 // submits: its action, its select names and its option values as read from
 // the page. The cursor keeps the labels (year, topic) rather than the option
 // values, which are positions in the lists and can shift when a year is added.
@@ -66,6 +68,8 @@ const SMALL_PAGE_SIZE = 25;
 const MAX_SMALL_PAGES = 40;
 /** Pages of 100 read for one partition at most. */
 const MAX_PAGES = 50;
+/** Pages of 100 a year or topic scanned page by page may take (20,000 rows). */
+const MAX_SCAN_PAGES = 200;
 /** Listing pages one backfill chunk reads (10 seconds each), before a partition read page by page. */
 const LIST_REQUESTS = 30;
 /** Decisions one backfill chunk returns (about 10 seconds each). */
@@ -80,8 +84,17 @@ type Filters = { year?: string; category?: string; month?: string };
 type Task =
   /** The first page of a partition; `check` names the sum its total counts toward. */
   | { k: "list"; f: Filters; check?: number }
-  /** A partition over one page that no filter splits further: read page by page, its decisions returned from `offset` on. */
-  | { k: "pages"; f: Filters; total: number; offset: number }
+  /** A partition over one page that no filter splits further: read page by page. */
+  | { k: "pages"; f: Filters; total: number }
+  /** What such a partition listed beyond one chunk's share, returned by the next chunk without reading its pages again. */
+  | { k: "rest"; f: Filters; refs: DocumentRef[] }
+  /**
+   * A year or topic whose topics or months list fewer decisions than it does:
+   * its pages of 100 read one at a time from `page` on (it can run to
+   * thousands of rows, too many to hold in the cursor; the rows its parts
+   * already listed come back again and are skipped by their fingerprints).
+   */
+  | { k: "scan"; f: Filters; total: number; page: number }
   /** After a split's children: do their totals add up to the parent's? */
   | { k: "check"; id: number; f: Filters; expected: number; got: number };
 
@@ -94,7 +107,9 @@ function isTask(value: unknown): value is Task {
   if (!t || typeof t !== "object" || !t.f || typeof t.f !== "object") return false;
   const strings = [t.f.year, t.f.category, t.f.month].every((v) => v === undefined || typeof v === "string");
   if (t.k === "list") return strings && (t.check === undefined || Number.isInteger(t.check));
-  if (t.k === "pages") return strings && Number.isInteger(t.total) && Number.isInteger(t.offset);
+  if (t.k === "pages") return strings && Number.isInteger(t.total);
+  if (t.k === "scan") return strings && Number.isInteger(t.total) && Number.isInteger(t.page);
+  if (t.k === "rest") return strings && Array.isArray(t.refs) && t.refs.every((r) => Boolean(r) && typeof r.externalId === "string" && typeof r.url === "string");
   if (t.k === "check") return strings && Number.isInteger(t.id) && Number.isInteger(t.expected) && Number.isInteger(t.got);
   return false;
 }
@@ -211,25 +226,43 @@ async function walk(
       state.tasks.shift();
       if (task.got < task.expected) {
         ctx.note(`${label(task.f)}: its ${task.f.category ? "months" : "topics"} list ${task.got} of its ${task.expected} decisions; the partition is read page by page for the rest.`);
-        state.tasks.unshift({ k: "pages", f: task.f, total: task.expected, offset: 0 });
+        state.tasks.unshift({ k: "scan", f: task.f, total: task.expected, page: 0 });
       }
       continue;
     }
     if (requests >= limits.requests || refs.size > limits.refs - PAGE_SIZE) break;
     state.tasks.shift();
 
-    if (task.k === "pages") {
-      const all = await readAllPages(ctx, form, task.f, task.total);
-      requests += all.requests;
-      if (task.offset === 0 && all.refs.length < task.total) {
-        ctx.note(
-          `${label(task.f)}: the counter reports ${task.total} rows and ${all.refs.length} distinct decisions could be listed through its pages; rows that share a posting batch come back in a different order on each page, so the others cannot be reached through this listing.`
-        );
+    if (task.k === "scan") {
+      const query = queryUrl(form, task.f, task.page);
+      if ("missing" in query) {
+        ctx.note(`${label(task.f)}: the page's filters no longer offer ${query.missing}; that partition was skipped.`);
+        continue;
       }
+      const listing = await readPage(ctx, query.url);
+      requests++;
+      addRows(refs, listing.rows);
+      const pages = Math.min(Math.ceil(listing.total / PAGE_SIZE), MAX_SCAN_PAGES);
+      if (listing.rows.length > 0 && task.page + 1 < pages) state.tasks.unshift({ ...task, page: task.page + 1 });
+      continue;
+    }
+
+    if (task.k === "pages" || task.k === "rest") {
+      let found = task.k === "rest" ? task.refs : [];
+      if (task.k === "pages") {
+        const all = await readAllPages(ctx, form, task.f, task.total);
+        requests += all.requests;
+        found = all.refs;
+        if (all.refs.length < task.total) {
+          ctx.note(
+            `${label(task.f)}: the counter reports ${task.total} rows and ${all.refs.length} distinct decisions could be listed through its pages; rows that share a posting batch come back in a different order on each page, so the others cannot be reached through this listing.`
+          );
+        }
+      }
+      // The chunk takes what fits; the rest waits in the cursor, so the pages (whose order shifts) are read once.
       const room = Math.max(limits.refs - refs.size, PAGE_SIZE);
-      const slice = all.refs.slice(task.offset, task.offset + room);
-      for (const ref of slice) if (!refs.has(ref.externalId)) refs.set(ref.externalId, ref);
-      if (task.offset + slice.length < all.refs.length) state.tasks.unshift({ ...task, offset: task.offset + slice.length });
+      for (const ref of found.slice(0, room)) if (!refs.has(ref.externalId)) refs.set(ref.externalId, ref);
+      if (found.length > room) state.tasks.unshift({ k: "rest", f: task.f, refs: found.slice(room) });
       continue;
     }
 
@@ -260,7 +293,7 @@ async function walk(
         { k: "check", id, f: task.f, expected: listing.total, got: 0 }
       );
     } else {
-      state.tasks.unshift({ k: "pages", f: task.f, total: listing.total, offset: 0 });
+      state.tasks.unshift({ k: "pages", f: task.f, total: listing.total });
     }
   }
   return { requests };
@@ -269,7 +302,7 @@ async function walk(
 function describeState(state: WalkState): string {
   const next = state.tasks.find((t) => t.k !== "check");
   const open = state.tasks.filter((t) => t.k !== "check").length;
-  return next ? `next: ${label(next.f)}${next.k === "pages" && next.offset ? `, from decision ${next.offset + 1}` : ""}; ${open} partition(s) queued` : "nothing queued";
+  return next ? `next: ${label(next.f)}${next.k === "rest" ? `, ${next.refs.length} decision(s) listed and not yet returned` : next.k === "scan" ? `, page ${next.page + 1}` : ""}; ${open} partition(s) queued` : "nothing queued";
 }
 
 export const uscisAaoNonPrecedentAdapter: LibrarySourceAdapter = {
@@ -383,6 +416,7 @@ export const uscisAaoNonPrecedentAdapter: LibrarySourceAdapter = {
           ...(header.inReNumber ? { inReNumber: header.inReNumber } : {}),
           ...(header.idNumber ? { idNumber: header.idNumber } : {}),
           ...(header.matterOf ? { captionInDecision: `MATTER OF ${header.matterOf}` } : {}),
+          ...(header.office ? { office: header.office } : {}),
           statedDates: {
             ...(listing.dateText ? { listed: listing.dateText } : {}),
             ...(header.dateLine ? { decisionDateLine: header.dateLine } : {}),

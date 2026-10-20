@@ -121,9 +121,25 @@ class Dict {
   }
 }
 
-/** A count table keyed by a mixed-radix number of dimension ids, with numeric measures. */
+/** A 32-bit hash of a non-negative integer key below 2^53 (its low and high words mixed). */
+function hashKey(k: number): number {
+  const lo = k % 4294967296;
+  const hi = (k - lo) / 4294967296;
+  let h = Math.imul(lo | 0, 0x9e3779b1) ^ Math.imul(hi | 0, 0x85ebca77);
+  h ^= h >>> 15;
+  h = Math.imul(h, 0x2c1b3c6d);
+  return (h ^ (h >>> 12)) >>> 0;
+}
+
+/**
+ * A count table keyed by a mixed-radix number of dimension ids, with numeric
+ * measures. Its index is an open-addressing hash table on typed arrays, not a
+ * Map: a full release gives millions of keys, more than a Map holds (2^24)
+ * and kept off the V8 heap.
+ */
 class Cube {
-  private readonly index = new Map<number, number>();
+  // Entry position + 1 per slot (0: empty); linear probing, at most half full.
+  private slots = new Int32Array(2048);
   private keys = new Float64Array(1024);
   private readonly cols: Float64Array[];
   private count = 0;
@@ -141,10 +157,29 @@ class Cube {
     for (let i = 0; i < dims.length; i++) k = k * this.radices[i] + dims[i];
     return k;
   }
+  private rehash(): void {
+    const slots = new Int32Array(this.slots.length * 2);
+    const mask = slots.length - 1;
+    for (let at = 0; at < this.count; at++) {
+      let s = hashKey(this.keys[at]) & mask;
+      while (slots[s] !== 0) s = (s + 1) & mask;
+      slots[s] = at + 1;
+    }
+    this.slots = slots;
+  }
   add(dims: readonly number[], m0 = 1, m1 = 0, m2 = 0, m3 = 0): void {
     const k = this.key(dims);
-    let at = this.index.get(k);
-    if (at === undefined) {
+    const mask = this.slots.length - 1;
+    let s = hashKey(k) & mask;
+    let at = -1;
+    while (this.slots[s] !== 0) {
+      if (this.keys[this.slots[s] - 1] === k) {
+        at = this.slots[s] - 1;
+        break;
+      }
+      s = (s + 1) & mask;
+    }
+    if (at < 0) {
       at = this.count++;
       if (at >= this.keys.length) {
         const grow = (a: Float64Array) => {
@@ -156,7 +191,8 @@ class Cube {
         for (let i = 0; i < this.cols.length; i++) this.cols[i] = grow(this.cols[i]);
       }
       this.keys[at] = k;
-      this.index.set(k, at);
+      this.slots[s] = at + 1;
+      if (this.count * 2 > this.slots.length) this.rehash();
     }
     const c = this.cols;
     c[0][at] += m0;

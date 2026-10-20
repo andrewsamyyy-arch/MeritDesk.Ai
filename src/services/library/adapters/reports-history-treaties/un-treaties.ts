@@ -27,7 +27,9 @@ import { firstDayMonthYear, parseUnTreatyStatus } from "./parse";
 // So the library keeps the depositary's facts (dates, citation, status, the
 // U.S. row), the status block as a short excerpt and the official links, and
 // never fetches or stores the certified true copy. The full treaty texts
-// stay on treaties.un.org.
+// stay on treaties.un.org. The Senate's own records of the Protocol and the
+// CAT (with the CAT's reservations, understandings and declarations) are
+// public domain and stored in full by ./congress-treaties.ts.
 //
 // The pages carry no "what's new": each is read every day (three pages;
 // treaties.un.org asks for 2 seconds between requests). The "STATUS AS AT"

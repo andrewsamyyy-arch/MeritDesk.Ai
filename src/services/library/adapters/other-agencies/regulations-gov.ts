@@ -113,6 +113,9 @@ function apiDateTime(date: Date): string {
 function listUrl(agency: string, filter: Record<string, string>, page: number): string {
   const params = new URLSearchParams();
   params.set("filter[agencyId]", agency);
+  // Rules, proposed rules and notices are Federal Register documents (held
+  // by that collector); asking only for the other types saves API calls.
+  params.set("filter[documentType]", "Supporting & Related Material,Other");
   for (const [k, v] of Object.entries(filter)) params.set(k, v);
   params.set("page[size]", String(PAGE_SIZE));
   params.set("page[number]", String(page));

@@ -1,6 +1,6 @@
 import { cleanText } from "../../text";
 import { LibraryLayoutError, type BackfillChunk, type DocumentRef, type FetchDocumentResult, type LibraryAdapterContext, type LibrarySourceAdapter } from "../../types";
-import { fingerprintOf, isMissing, isoDatePart } from "./common";
+import { fetchPdf, fingerprintOf, isMissing, isoDatePart } from "./common";
 import { immigrationTerms, isImmigrationMatch } from "./parse";
 
 // Congressional Research Service reports on immigration, from the
@@ -20,12 +20,18 @@ import { immigrationTerms, isImmigrationMatch } from "./parse";
 //   fixed in the cursor, so products updated during the walk drop out of it
 //   and are picked up by the daily run), newest update first, one page per
 //   chunk.
-// - The document is the item endpoint's record: title, authors, dates,
+// - The document is the item endpoint's record (title, authors, dates,
 //   status, version, topics, related laws and bills, the links to the PDF and
-//   HTML on congress.gov, and CRS's summary, which is the text kept
-//   (textKind "excerpt"). The full reports are on www.congress.gov, which
-//   answers automated clients with a Cloudflare challenge (HTTP 403), so they
-//   are not fetched; the official link is the report's congress.gov page.
+//   HTML on congress.gov, CRS's summary in metadata.summary) and the full
+//   report, read from the PDF the record links
+//   (https://www.congress.gov/crs_external_products/<type>/PDF/<id>/<id>.<version>.pdf).
+//   www.congress.gov serves those files to the collector (robots.txt allows
+//   them and asks for 2 seconds between requests), while its HTML pages,
+//   including the report's own page and the HTML rendition, answer with a
+//   Cloudflare challenge (HTTP 403). When the PDF is refused or is not a PDF,
+//   CRS's summary is the text kept (textKind "excerpt") and the run notes
+//   it. The official link is the report's congress.gov page as the record
+//   states it.
 // - The API key goes in the X-Api-Key header (api.data.gov), never in the URL.
 //
 // CRS reports are US government works: public domain.
@@ -36,6 +42,8 @@ const PAGE_SIZE = 250;
 /** The API can be slow (tens of seconds) under load. */
 const API_TIMEOUT_MS = 150_000;
 const DAILY_MAX_ITEMS = 2_000;
+/** The answers that mean congress.gov will not give the collector the report file (a Cloudflare challenge, a moved file): keep the summary. */
+const REFUSED_FILE = /^(?:http_40[34]|http_410|unexpected_content_type|not_pdf|too_large)$/;
 
 /** CRS's own topic names for immigration (as the item endpoint states them). */
 const IMMIGRATION_TOPICS = /immigra|border security|unauthorized foreign nationals|asylees|refugees|citizenship|naturali[sz]ation|visa/i;
@@ -151,9 +159,9 @@ export const crsReportsAdapter: LibrarySourceAdapter = {
   group: "oversight-reports",
   name: "Congressional Research Service reports on immigration (Congress.gov API)",
   description:
-    "CRS Reports, In Focus, Insights and Legal Sidebars on immigration, from the Congress.gov API: each product's record, authors, topics, related laws and bills, CRS's summary and the links to the full report on congress.gov.",
+    "CRS Reports, In Focus, Insights and Legal Sidebars on immigration, from the Congress.gov API: each product's record, authors, topics, related laws and bills, CRS's summary, and the full report from the PDF the record links on congress.gov.",
   coverage:
-    "Every CRS product in the Congress.gov API whose title concerns immigration or whose CRS topics are immigration topics (Archived products by title only); the record and CRS's summary are kept, the full report is linked on congress.gov.",
+    "Every CRS product in the Congress.gov API whose title concerns immigration or whose CRS topics are immigration topics (Archived products by title only); the record, CRS's summary and the full report PDF's text are kept (the summary alone when congress.gov refuses the file).",
   cadence: "Daily",
   officialUrl: "https://crsreports.congress.gov/",
   hosts: HOSTS,
@@ -211,35 +219,63 @@ export const crsReportsAdapter: LibrarySourceAdapter = {
     const statedDates: Record<string, string> = {};
     if (record.publishDate) statedDates.publishDate = record.publishDate;
     if (record.updateDate) statedDates.updateDate = record.updateDate;
+    const metadata: Record<string, unknown> = {
+      productId: record.id,
+      ...(record.contentType ? { productType: record.contentType } : {}),
+      ...(record.status ? { status: record.status } : {}),
+      ...(typeof record.currentVersion === "number" ? { version: record.currentVersion } : {}),
+      authors,
+      topics,
+      relatedMaterials: related,
+      formats,
+      ...(summary ? { summary, summaryKind: "CRS summary" } : {}),
+      ...(listing ? { matchedBy: listing.matchedBy, matchedTerms: listing.matchedTerms } : {}),
+      statedDates,
+    };
+    const base = {
+      externalId: ref.externalId,
+      docType: "report" as const,
+      title: record.title,
+      citations: [`CRS Report ${record.id}`],
+      agency: "Congressional Research Service",
+      // "2025-03-31T04:00:00Z" is midnight Eastern on the stated day: the date part is the date CRS states.
+      publishedDate: isoDatePart(record.publishDate),
+      precedentialStatus: "not_applicable" as const,
+      officialUrl,
+    };
+    const summaryOnly = (why: string): FetchDocumentResult => ({
+      kind: "document",
+      document: {
+        ...base,
+        text: summary,
+        textKind: summary ? "excerpt" : "none",
+        metadata: { ...metadata, textNote: `The text kept is CRS's summary from the Congress.gov API: ${why} The full report is at the official link.` },
+        fetch: { response },
+      },
+    });
+
+    const pdfLink = formats.find((f) => f.format === "PDF" && /\.pdf$/i.test(new URL(f.url).pathname))?.url ?? null;
+    if (!pdfLink) return summaryOnly("the record links no PDF.");
+    let pdf: Awaited<ReturnType<typeof fetchPdf>>;
+    try {
+      pdf = await fetchPdf(ctx, pdfLink, ref.known, { label: ref.externalId, timeoutMs: API_TIMEOUT_MS });
+    } catch (err) {
+      const code = (err as { code?: unknown } | null)?.code;
+      if (typeof code !== "string" || !REFUSED_FILE.test(code)) throw err;
+      ctx.note(`${ref.externalId}: congress.gov answered the report PDF with ${code}; CRS's summary was kept instead.`);
+      return summaryOnly(`congress.gov answered the report PDF with ${code}.`);
+    }
+    if (pdf === "not_modified") return { kind: "not_modified" };
     return {
       kind: "document",
       document: {
-        externalId: ref.externalId,
-        docType: "report",
-        title: record.title,
-        citations: [`CRS Report ${record.id}`],
-        agency: "Congressional Research Service",
-        // "2025-03-31T04:00:00Z" is midnight Eastern on the stated day: the date part is the date CRS states.
-        publishedDate: isoDatePart(record.publishDate),
-        precedentialStatus: "not_applicable",
-        officialUrl,
-        text: summary,
-        textKind: summary ? "excerpt" : "none",
-        metadata: {
-          productId: record.id,
-          ...(record.contentType ? { productType: record.contentType } : {}),
-          ...(record.status ? { status: record.status } : {}),
-          ...(typeof record.currentVersion === "number" ? { version: record.currentVersion } : {}),
-          authors,
-          topics,
-          relatedMaterials: related,
-          formats,
-          ...(summary ? { summary, summaryKind: "CRS summary" } : {}),
-          textNote: "The text kept is CRS's summary from the Congress.gov API; the full report is at the official link (congress.gov does not serve automated clients).",
-          ...(listing ? { matchedBy: listing.matchedBy, matchedTerms: listing.matchedTerms } : {}),
-          statedDates,
-        },
-        fetch: { response },
+        ...base,
+        originalUrl: pdf.response.url,
+        text: pdf.text,
+        textKind: pdf.textKind,
+        metadata: { ...metadata, pageCount: pdf.pageCount, ...(pdf.noTextLayer ? { textNote: "The PDF has no text layer (a scan); no OCR is run." } : {}) },
+        original: pdf.original,
+        fetch: pdf.fetch,
       },
     };
   },

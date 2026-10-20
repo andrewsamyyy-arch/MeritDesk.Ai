@@ -38,9 +38,13 @@ import { fileExtension, httpsForUscis, parseListingPage, parseRss, rssDate, stat
 // - asylum officer lesson plans, training material and the asylum
 //   procedures manuals, which the asylum officer training collector (other
 //   agency guidance) holds;
+// - the reading room's "A-Files of Notable People" (immigration files of
+//   named individuals, released for historical interest: personal records,
+//   not guidance) and "Contracts" (procurement records) categories, read
+//   from the listing's own category filter each run;
 // - files other than PDFs (spreadsheets, Word files), which the library
 //   cannot read, and files the listing says are larger than the 60 MB the
-//   library reads (A-file scans of notable people).
+//   library reads.
 //
 // - Daily: the reading room's RSS feed (its newest 250 entries), those dated
 //   since the last run with a margin.
@@ -52,6 +56,15 @@ const RSS_URL = "https://www.uscis.gov/news/rss-feed/60822";
 // Four listing pages (about 40 files): some releases are scans of a thousand pages.
 const PAGES_PER_CHUNK = 4;
 const MEMO_FOLDERS = /^\/sites\/default\/files\/document\/(?:memos|policy-alerts|policy-manual)\//i;
+
+// The listing's categories left out (see above), by the filter's own id and
+// label; the label is checked on each read, so a renumbered filter fails the
+// run instead of letting the wrong category through.
+const LEFT_OUT_CATEGORIES = [
+  { id: "33658", label: "A-Files of Notable People", why: "an A-file of a named person (personal records, not guidance)" },
+  { id: "33668", label: "Contracts", why: "a USCIS contract (procurement records, not guidance)" },
+] as const;
+const MAX_CATEGORY_PAGES = 5;
 
 type Listing = { title: string; dateText: string | null; date: string | null; summary: string; fileInfo: string | null };
 
@@ -83,8 +96,46 @@ function isAsylumTrainingRow(title: string, url: string): boolean {
   );
 }
 
+/**
+ * The released files of the left-out categories, by URL path, with the
+ * reason: each category's listing (100 rows a page) through the reading
+ * room's own filter. Read once per run.
+ */
+const leftOutThisRun = new WeakMap<LibraryAdapterContext, Promise<Map<string, string>>>();
+
+function categoryExclusions(ctx: LibraryAdapterContext): Promise<Map<string, string>> {
+  let found = leftOutThisRun.get(ctx);
+  if (!found) {
+    found = readCategoryExclusions(ctx);
+    found.catch(() => leftOutThisRun.delete(ctx));
+    leftOutThisRun.set(ctx, found);
+  }
+  return found;
+}
+
+async function readCategoryExclusions(ctx: LibraryAdapterContext): Promise<Map<string, string>> {
+  const out = new Map<string, string>();
+  for (const category of LEFT_OUT_CATEGORIES) {
+    let next: string | null = `${READING_ROOM_URL}?topic_id%5B%5D=${category.id}&items_per_page=100`;
+    let rows = 0;
+    for (let page = 0; page < MAX_CATEGORY_PAGES && next; page++) {
+      const { text, response } = await ctx.http.getText(next, { expect: "html" });
+      const parsed = parseListingPage(text, response.url);
+      if (!parsed.recognized) throw new LibraryLayoutError(next, "not the reading room listing (no listing view)");
+      if (page === 0 && !new RegExp(`<option value="${category.id}"[^>]*>\\s*${category.label}\\s*</option>`).test(text)) {
+        throw new LibraryLayoutError(next, `the category filter ${category.id} is no longer "${category.label}"`);
+      }
+      for (const row of parsed.rows) out.set(urlPath(row.url), category.why);
+      rows += parsed.rows.length;
+      next = parsed.rows.length && parsed.nextUrl?.startsWith(READING_ROOM_URL) ? parsed.nextUrl : null;
+    }
+    if (rows === 0) throw new LibraryLayoutError(READING_ROOM_URL, `the "${category.label}" category lists no entries`);
+  }
+  return out;
+}
+
 /** Why a reading room entry is not collected here, or null when it is. */
-function leftOutBecause(url: string, fileInfo: string | null, title: string): string | null {
+function leftOutBecause(url: string, fileInfo: string | null, title: string, byCategory: Map<string, string>): string | null {
   let u: URL;
   try {
     u = new URL(url);
@@ -95,6 +146,8 @@ function leftOutBecause(url: string, fileInfo: string | null, title: string): st
   const path = u.pathname;
   if (!path.startsWith("/sites/default/files/")) return "a web page, not a released file";
   if (/^\/sites\/default\/files\/document\/foia-logs\//i.test(path)) return "a FOIA request log";
+  const category = byCategory.get(path);
+  if (category) return category;
   if (MEMO_FOLDERS.test(path)) return "in USCIS's memoranda folders (held by the memoranda collector)";
   if (isAsylumTrainingRow(title, url)) return "asylum officer training material (held by the asylum officer training collector)";
   if (fileExtension(url) !== "pdf") return `a .${fileExtension(url) || "unknown"} file, which the library does not read`;
@@ -103,11 +156,12 @@ function leftOutBecause(url: string, fileInfo: string | null, title: string): st
   return null;
 }
 
-function collect(ctx: LibraryAdapterContext, entries: { url: string; listing: Listing }[]): DocumentRef[] {
+async function collect(ctx: LibraryAdapterContext, entries: { url: string; listing: Listing }[]): Promise<DocumentRef[]> {
+  const byCategory = await categoryExclusions(ctx);
   const reasons = new Map<string, number>();
   const refs: DocumentRef[] = [];
   for (const e of entries) {
-    const why = leftOutBecause(e.url, e.listing.fileInfo, e.listing.title);
+    const why = leftOutBecause(e.url, e.listing.fileInfo, e.listing.title, byCategory);
     if (why) {
       reasons.set(why, (reasons.get(why) ?? 0) + 1);
       continue;
@@ -132,7 +186,7 @@ export const uscisFoiaReadingRoomAdapter: LibrarySourceAdapter = {
   description:
     "Records USCIS releases in its FOIA Electronic Reading Room: operational guidance, procedures and training material, and congressional and stakeholder correspondence, read from the released PDFs.",
   coverage:
-    "Every released PDF the reading room lists (about 2,060 entries in October 2026, back to 1977), except FOIA request logs, web pages, memoranda files (held with the memoranda), non-PDF files and files over 60 MB.",
+    "Every released PDF the reading room lists (about 2,060 entries in October 2026, back to 1977), except FOIA request logs, web pages, A-files of notable people, contracts, memoranda files (held with the memoranda), asylum officer training material (held with the other agency guidance), non-PDF files and files over 60 MB.",
   cadence: "Daily",
   officialUrl: READING_ROOM_URL,
   hosts: USCIS_HOSTS,
@@ -151,7 +205,7 @@ export const uscisFoiaReadingRoomAdapter: LibrarySourceAdapter = {
       url: httpsForUscis(item.link),
       listing: { title: item.title, dateText: item.pubDate, date: rssDate(item.pubDate), summary: item.description, fileInfo: null },
     }));
-    return { refs: sinceFilter(collect(ctx, entries), (r) => (r.listing as Listing).date, since, 14, 40) };
+    return { refs: sinceFilter(await collect(ctx, entries), (r) => (r.listing as Listing).date, since, 14, 40) };
   },
 
   async backfill(ctx, cursor): Promise<BackfillChunk> {
@@ -177,7 +231,7 @@ export const uscisFoiaReadingRoomAdapter: LibrarySourceAdapter = {
       next = parsed.rows.length && parsed.nextUrl?.startsWith(READING_ROOM_URL) ? parsed.nextUrl : null;
     }
     return {
-      refs: collect(ctx, entries),
+      refs: await collect(ctx, entries),
       nextCursor: next ? { next, page } : null,
       progress: `listing pages ${state.page + 1} to ${page}${total ? ` (${total} entries in all)` : ""}`,
     };

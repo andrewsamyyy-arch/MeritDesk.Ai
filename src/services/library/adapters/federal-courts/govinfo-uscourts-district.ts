@@ -1,6 +1,6 @@
 import { LibraryLayoutError, type BackfillChunk, type DocumentRef, type LibraryAdapterContext, type LibrarySourceAdapter } from "../../types";
 import { fetchGranule, granuleRefs, GOVINFO_HOST, readPackageMods } from "./govinfo";
-import { isoDateOrNull, parseGovinfoPackageList, type GovinfoPackageEntry } from "./parse";
+import { parseGovinfoPackageList, type GovinfoPackageEntry } from "./parse";
 
 // Immigration decisions of the federal district courts from GovInfo's
 // United States Courts Opinions collection (USCOURTS;
@@ -22,10 +22,15 @@ import { isoDateOrNull, parseGovinfoPackageList, type GovinfoPackageEntry } from
 //
 // - Daily: /collections/USCOURTS/<since> per code (cases GovInfo added or
 //   changed), each case's MODS record.
-// - Backfill: /published/1900-01-01/<walk start> per code, newest first, one
-//   API page (PAGE_SIZE cases) a chunk; the API's own nextPage link is the
-//   cursor. A cursor the API no longer accepts restarts that code at the
-//   last date reached.
+// - Backfill: /collections/USCOURTS/1900-01-01T00:00:00Z/<walk start> per
+//   code, one API page (PAGE_SIZE cases) a chunk; the API's own nextPage
+//   link is the cursor. The API orders that list by the time GovInfo last
+//   modified each case, newest first (checked live; /published, filtered by
+//   issue date, is ordered the same way, so an issue date cannot mark a
+//   place in it). A cursor the API no longer accepts restarts that code
+//   with the oldest modification time reached as the window's end, which
+//   leaves no gap; a case GovInfo changes after the walk began is the daily
+//   run's.
 // - District court decisions bind no other court: stored non-precedential.
 // - US government work: public domain. No legal-update feed (the feed does
 //   not follow the district courts).
@@ -43,7 +48,19 @@ const DAILY_MARGIN_DAYS = 2;
 /** Daily: pages read per code at most (a GovInfo-wide reprocessing would list everything as changed). */
 const DAILY_MAX_PAGES = 20;
 
-type Cursor = { codes: string[]; next: string | null; endDate: string; lastDate: string | null };
+/** endTime: when the walk began; lastModified: the oldest modification time reached in the current code. */
+type Cursor = { codes: string[]; next: string | null; endTime: string; lastModified: string | null };
+
+/** An instant as the API's path takes it ("2026-10-15T00:00:00Z"). */
+const INSTANT_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/;
+
+function apiInstant(d: Date): string {
+  return d.toISOString().replace(/\.\d{3}Z$/, "Z");
+}
+
+function isInstant(value: unknown): value is string {
+  return typeof value === "string" && INSTANT_RE.test(value) && !Number.isNaN(Date.parse(value));
+}
 
 function isCursor(value: unknown): value is Cursor {
   const c = value as Cursor;
@@ -52,8 +69,8 @@ function isCursor(value: unknown): value is Cursor {
     Array.isArray(c.codes) &&
     c.codes.every((s) => typeof s === "string") &&
     (c.next === null || typeof c.next === "string") &&
-    isoDateOrNull(c.endDate) !== null &&
-    (c.lastDate === null || isoDateOrNull(c.lastDate) !== null)
+    isInstant(c.endTime) &&
+    (c.lastModified === null || isInstant(c.lastModified))
   );
 }
 
@@ -86,8 +103,8 @@ async function refsForPackages(ctx: LibraryAdapterContext, packages: GovinfoPack
   return refs;
 }
 
-function firstPageUrl(code: string, endDate: string): string {
-  return `${API}/published/1900-01-01/${endDate}?collection=USCOURTS&natureSuitCode=${code}&pageSize=${PAGE_SIZE}&offsetMark=*`;
+function firstPageUrl(code: string, endTime: string): string {
+  return `${API}/collections/USCOURTS/1900-01-01T00:00:00Z/${endTime}?natureSuitCode=${code}&pageSize=${PAGE_SIZE}&offsetMark=*`;
 }
 
 export const govinfoUscourtsDistrictAdapter: LibrarySourceAdapter = {
@@ -107,7 +124,7 @@ export const govinfoUscourtsDistrictAdapter: LibrarySourceAdapter = {
   recheckAfterDays: 90,
 
   async listUpdates(ctx, since) {
-    const from = new Date((since ?? ctx.now).getTime() - DAILY_MARGIN_DAYS * 86_400_000).toISOString().replace(/\.\d{3}Z$/, "Z");
+    const from = apiInstant(new Date((since ?? ctx.now).getTime() - DAILY_MARGIN_DAYS * 86_400_000));
     const refs: DocumentRef[] = [];
     for (const nos of NATURES_OF_SUIT) {
       let url: string | null = `${API}/collections/USCOURTS/${from}?natureSuitCode=${nos.code}&pageSize=${PAGE_SIZE}&offsetMark=*`;
@@ -122,36 +139,38 @@ export const govinfoUscourtsDistrictAdapter: LibrarySourceAdapter = {
   },
 
   async backfill(ctx, cursor): Promise<BackfillChunk> {
-    const today = ctx.now.toISOString().slice(0, 10);
-    const state: Cursor = isCursor(cursor) ? cursor : { codes: NATURES_OF_SUIT.map((n) => n.code), next: null, endDate: today, lastDate: null };
+    const state: Cursor = isCursor(cursor) ? cursor : { codes: NATURES_OF_SUIT.map((n) => n.code), next: null, endTime: apiInstant(ctx.now), lastModified: null };
     const code = state.codes[0];
     if (code === undefined) return { refs: [], nextCursor: null, progress: "every nature of suit is done" };
-    let url = state.next ?? firstPageUrl(code, state.endDate);
     let page;
     try {
-      page = await readPackagePage(ctx, url);
+      page = await readPackagePage(ctx, state.next ?? firstPageUrl(code, state.endTime));
     } catch (err) {
       // The API's deep-paging cursor is no longer accepted (a stale cursor):
-      // start this code again from the last date reached.
-      if (!state.next || (err as { code?: unknown }).code !== "http_400") throw err;
-      const endDate = state.lastDate ?? state.endDate;
-      ctx.note(`The saved GovInfo page for nature of suit ${code} was refused; the walk restarts at ${endDate}.`);
-      url = firstPageUrl(code, endDate);
-      page = await readPackagePage(ctx, url);
+      // this code starts again at the oldest modification time reached. The
+      // API answers an offsetMark it cannot read with HTTP 500 (seen live),
+      // so a saved page still failing with 500 after the client's retries
+      // counts too; the restart costs one request and leaves no gap.
+      const status = (err as { code?: unknown }).code;
+      if (!state.next || !["http_400", "http_404", "http_500"].includes(String(status))) throw err;
+      const end = state.lastModified ?? state.endTime;
+      ctx.note(`The saved GovInfo page for nature of suit ${code} was refused; the walk restarts at cases last modified ${end}.`);
+      page = await readPackagePage(ctx, firstPageUrl(code, end));
     }
     const refs = await refsForPackages(ctx, page.packages, code);
-    const dates = page.packages.map((p) => p.dateIssued).filter((d): d is string => Boolean(d)).sort();
-    const lastDate = dates[0] ?? state.lastDate;
+    const modified = page.packages.map((p) => p.lastModified).filter(isInstant).sort();
+    const issued = page.packages.map((p) => p.dateIssued).filter((d): d is string => Boolean(d)).sort();
+    const lastModified = modified[0] ?? state.lastModified;
     const rest = state.codes.slice(1);
     const nextCursor: Cursor | null = page.nextPage
-      ? { codes: state.codes, next: page.nextPage, endDate: state.endDate, lastDate }
+      ? { codes: state.codes, next: page.nextPage, endTime: state.endTime, lastModified }
       : rest.length
-        ? { codes: rest, next: null, endDate: state.endDate, lastDate: null }
+        ? { codes: rest, next: null, endTime: state.endTime, lastModified: null }
         : null;
     return {
       refs,
       nextCursor,
-      progress: `nature of suit ${code}: ${page.packages.length} case(s) issued ${dates[0] ?? "?"} to ${dates[dates.length - 1] ?? "?"}${page.count !== null ? ` (${page.count} in all)` : ""}, ${refs.length} opinion(s); ${rest.length} more code(s) after this one`,
+      progress: `nature of suit ${code}: ${page.packages.length} case(s) last modified ${modified[0] ?? "?"} to ${modified[modified.length - 1] ?? "?"} (issued ${issued[0] ?? "?"} to ${issued[issued.length - 1] ?? "?"})${page.count !== null ? `, ${page.count} in all` : ""}, ${refs.length} opinion(s); ${rest.length} more code(s) after this one`,
     };
   },
 

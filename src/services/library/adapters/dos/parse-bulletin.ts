@@ -134,7 +134,9 @@ export function readCharts(fragment: string, bulletinYear: number | null): { cha
     const appliesMonth = appliesTo && monthNumber(appliesTo) ? appliesTo[0].toUpperCase() + appliesTo.slice(1).toLowerCase() : null;
     if (regionRows.length) {
       for (const r of regionRows) {
-        diversity.push({ appliesTo: appliesMonth, region: collapse(r[0]), stated: collapse(r[1]), exceptions: r[2] ? collapse(r[2]) || null : null });
+        // Some older bulletins (March 2005, for one) put the region's two-letter code ("AF") in a column of its own before the cut-off.
+        const cells = r.length >= 3 && /^[A-Z]{2}$/.test(collapse(r[1])) && /\d|CURRENT|^C$/i.test(collapse(r[2])) ? [r[0], ...r.slice(2)] : r;
+        diversity.push({ appliesTo: appliesMonth, region: collapse(cells[0]), stated: collapse(cells[1]), exceptions: cells[2] ? collapse(cells[2]) || null : null });
       }
       used.add(table);
       continue;

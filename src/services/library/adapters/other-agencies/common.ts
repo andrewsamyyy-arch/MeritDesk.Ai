@@ -79,9 +79,15 @@ export function pause(ms: number, signal: AbortSignal): Promise<void> {
   });
 }
 
-/** Words that mark a title or summary as being about immigration (used to keep only the immigration items of broad listings). */
+/**
+ * Words that mark a title or summary as being about immigration (used to
+ * keep only the immigration items of broad listings). Parole counts only in
+ * its immigration senses: the Justice Department's broad search otherwise
+ * brings in the U.S. Parole Commission's rules on federal prisoners.
+ * Removal and trafficking likewise count only in their immigration senses.
+ */
 export const IMMIGRATION_TERMS =
-  /\bimmigra\w*|\bemigra\w*|\basylum\b|\basylees?\b|\baliens?\b|\bnon-?citizens?\b|\bnaturaliz\w*|\bcitizenship\b|\bvisas?\b|\bnonimmigrants?\b|\bparole(?:es?)?\b|\bremoval\b|\bdeport\w*|\brefugees?\b|Temporary Protected Status|\bunaccompanied (?:alien |refugee )?(?:child|children|minors?)\b|\bH-1B\d?\b|\bH-2[AB]\b|\bH-1C\b|\bE-3\b|\bCW-1\b|\bD-1\b|\blabor certification\b|\bprevailing wage\b|\bforeign (?:labor|workers?)\b|\bPERM\b|\bE-Verify\b|\bForm I-9\b|\bI-9\b|\blawfully (?:residing|present)\b|\blawful presence\b|\bqualified (?:alien|non-?citizen)s?\b|\bT[- ]visa\b|\bU[- ]visa\b|\btrafficking\b|\bconsular\b/i;
+  /\bimmigra\w*|\bemigra\w*|\basylum\b|\basylees?\b|\baliens?\b|\bnon-?citizens?\b|\bnaturaliz\w*|\bcitizenship\b|\bvisas?\b|\bnonimmigrants?\b|\b(?:humanitarian|significant public benefit|immigration|advance) parole\b|\bparole in place\b|\bparole (?:process|program)(?:es|s)?\b|\bparoled? (?:in)?to the United States\b|\bremoval (?:proceedings|orders?|of (?:aliens|noncitizens)|from the United States)\b|\borders? of removal\b|\bdeport\w*|\brefugees?\b|Temporary Protected Status|\bunaccompanied (?:alien |refugee )?(?:child|children|minors?)\b|\bH-1B\d?\b|\bH-2[AB]\b|\bH-1C\b|\bE-3\b|\bCW-1\b|\bD-1\b|\blabor certification\b|\bprevailing wage\b|\bforeign (?:labor|workers?)\b|\bPERM\b|\bE-Verify\b|\bForm I-9\b|\bI-9\b|\blawfully (?:residing|present)\b|\blawful presence\b|\bqualified (?:alien|non-?citizen)s?\b|\bT[- ]visa\b|\bU[- ]visa\b|\bhuman trafficking\b|\btrafficking (?:in persons|victims?)\b|\bvictims of (?:severe forms of )?trafficking\b|\bconsular\b/i;
 
 /** Lowercased path of a URL, for telling files from pages. */
 function pathOf(url: string): string {

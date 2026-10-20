@@ -14,6 +14,8 @@ type CachedFile = { url: string; response: LibraryHttpResponse; pdf: PdfText; pa
 
 let lastFile: CachedFile | null = null;
 
+const VOLUME_TIMEOUT_MS = 3 * 60 * 1000;
+
 export type FilePages = {
   /** The response the pages were read from (the cached one when the file has not changed). */
   response: LibraryHttpResponse;
@@ -37,7 +39,10 @@ export async function readPdfPages(
       : cached
         ? { url, etag: cached.response.etag, lastModified: cached.response.lastModified }
         : null;
-  const response = await ctx.http.get(url, { expect: "pdf", conditional });
+  // A bound volume or preliminary print runs to several megabytes, and
+  // supremecourt.gov has timed out at the default minute serving one (586BV.pdf,
+  // 5 MB, October 2026): each attempt gets three minutes.
+  const response = await ctx.http.get(url, { expect: "pdf", conditional, timeoutMs: VOLUME_TIMEOUT_MS });
   if (response.notModified) {
     // Unchanged since the stored copy (known) or since the copy read for an earlier ref (cached).
     if (known && known.url === url) return null;

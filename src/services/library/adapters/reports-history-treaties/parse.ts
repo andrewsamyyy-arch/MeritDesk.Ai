@@ -33,9 +33,10 @@ export function immigrationTerms(text: string): string[] {
   return out;
 }
 
-// Terms that also name customs, port and maritime security work: on their own they do not make a
-// report an immigration report.
-const WEAK_TERMS = /^(?:border security|(?:ports?|points?) of entry|foreign nationals?)$/i;
+// Terms that also name customs, trade, port and maritime security work: on their own they do not
+// make a report an immigration report (GAO files its cargo-container reports under "Border security"
+// and "CBP Secure Freight Initiative").
+const WEAK_TERMS = /^(?:border security|(?:ports?|points?) of entry|foreign nationals?|CBP)$/i;
 
 /** Whether the terms immigrationTerms found decide: at least one that is not only a border or port term. */
 export function isImmigrationMatch(terms: string[]): boolean {
@@ -45,15 +46,37 @@ export function isImmigrationMatch(terms: string[]): boolean {
 // The stricter test for an Act's titles in the Statutes at Large, where
 // "ports of entry" or "foreign nationals" also name customs and tax laws.
 const ACT_WORDS =
-  /\b(?:immigra\w*|naturaliz\w*|nationality|refugees?|asylum|asylees?|visas?|aliens?(?!\s+(?:property|species|plants?|animals?))|deport\w*|(?<!diversity of |honorary )citizenship|border (?:patrol|security|control|fence)|international land (?:and maritime )?borders?|undocumented|temporary protected status)\b/gi;
+  /\b(?:immigra\w*|naturaliz\w*|nationality|refugees?|(?<!lying-in |insane |lunatic |infant |orphans?'? )asylum|asylees?|visas?|aliens?(?!\s+(?:property|species|plants?|animals?))|deport\w*|(?<!diversity of |honorary )citizenship|border (?:patrol|security|control|fence)|international land (?:and maritime )?borders?|undocumented|temporary protected status)\b/gi;
 
 // Acts that amended the INA, or carry immigration titles, under short titles that use none of the
 // words above (the REAL ID Act sits in a supplemental appropriations law, NACARA in the District
-// of Columbia appropriations law, the T and U visas in trafficking and violence-against-women laws).
-// Matched against the law's title and the short and name-index titles the Statutes at Large record
-// lists; the law is then kept as one that contains an immigration Act.
-const ACT_NAMES =
-  /\b(?:REAL ID Act|Nicaraguan Adjustment and Central American Relief Act|Victims of Trafficking and Violence Protection Act|Trafficking Victims Protection (?:Reauthorization )?Act|Violence Against Women (?:Act|and Department of Justice Reauthorization Act)|Battered Immigrant Women Protection Act|Personal Responsibility and Work Opportunity Reconciliation Act|USA PATRIOT Act|Homeland Security Act of 2002|Secure Fence Act|Intelligence Reform and Terrorism Prevention Act)\b/gi;
+// of Columbia appropriations law, the T and U visas in trafficking and violence-against-women laws,
+// the aggravated felony definition in the Anti-Drug Abuse Act of 1988, the CAT's implementation in
+// the Foreign Affairs Reform and Restructuring Act of 1998 and the H-1B changes of ACWIA in the
+// 1999 omnibus law). A short title or name-index title must be one of these names (with its year),
+// not merely mention it: "USA PATRIOT Act Additional Reauthorizing Amendments Act of 2006" and "An
+// act to amend the Foreign Affairs Reform and Restructuring Act of 1998 to reauthorize the
+// United States Advisory Commission on Public Diplomacy" are not immigration laws.
+const ACT_NAMES = [
+  "REAL ID Act",
+  "Nicaraguan Adjustment and Central American Relief Act",
+  "Victims of Trafficking and Violence Protection Act",
+  "Trafficking Victims Protection (?:Reauthorization )?Act",
+  "Violence Against Women (?:Act|and Department of Justice Reauthorization Act)",
+  "Battered Immigrant Women Protection Act",
+  "Personal Responsibility and Work Opportunity Reconciliation Act",
+  "Uniting and Strengthening America by Providing Appropriate Tools Required to Intercept and Obstruct Terrorism \\(USA PATRIOT ACT\\) Act",
+  "USA PATRIOT Act",
+  "Homeland Security Act",
+  "Secure Fence Act",
+  "Intelligence Reform and Terrorism Prevention Act",
+  "Anti-Drug Abuse Act",
+  "Foreign Affairs Reform and Restructuring Act",
+  "American Competitiveness and Workforce Improvement Act",
+  "Chinese Student Protection Act",
+  "International Religious Freedom Act",
+];
+const ACT_NAME_EXACT = new RegExp(`^(?:${ACT_NAMES.join("|")})(?:\\s+of\\s+\\d{4})?\\.?$`, "i");
 
 /** The immigration words an Act's title uses (deduplicated, in order). */
 export function actImmigrationTerms(text: string): string[] {
@@ -69,9 +92,25 @@ export function actImmigrationTerms(text: string): string[] {
   return out;
 }
 
-/** The known immigration Acts (ACT_NAMES) a list of titles names. */
-export function knownImmigrationActs(shortTitles: string[]): string[] {
-  return [...new Set(shortTitles.flatMap((t) => [...t.matchAll(ACT_NAMES)].map((m) => m[0])))];
+/** The short or name-index titles that are one of the known immigration Acts (ACT_NAMES). */
+export function knownImmigrationActs(titles: string[]): string[] {
+  return [...new Set(titles.map((t) => t.replace(/\s+/g, " ").trim()).filter((t) => ACT_NAME_EXACT.test(t)))];
+}
+
+/**
+ * Whether a public law in the Statutes at Large is an immigration law for the INA's legislative
+ * history: its title or a long title uses an immigration word (ownTitle: the law itself is on
+ * immigration, so its committee reports are collected), or else a short or name-index title uses
+ * one, or the title, a short title or a name-index title is a known immigration Act (the law is or
+ * contains one: the Homeland Security Act of 2002 carries no immigration word in its titles).
+ * Commemorative resolutions are left out.
+ */
+export function classifyStatuteLaw(g: Pick<StatuteGranule, "title" | "longTitles" | "shortTitles" | "indexTitles">): { terms: string[]; ownTitle: boolean } | null {
+  if (isCommemorative(g.title)) return null;
+  const own = actImmigrationTerms([g.title, ...g.longTitles].join("\n"));
+  if (own.length) return { terms: own, ownTitle: true };
+  const named = [...new Set([...actImmigrationTerms([...g.shortTitles, ...g.indexTitles].join("\n")), ...knownImmigrationActs([g.title, ...g.shortTitles, ...g.indexTitles])])];
+  return named.length ? { terms: named, ownTitle: false } : null;
 }
 
 // ---------------------------------------------------------------------------
@@ -471,8 +510,22 @@ export function parseOigListing(html: string, pageUrl: string): OigListing {
     }
   }
 
+  // The pager's "next" link; some pages print only numbered links (the second of three pages in
+  // a short view has no "next"), so the link to the page after the current one is the fallback.
   const next = /<a\b([^>]*\brel="next"[^>]*)>/i.exec(html);
-  const nextHref = next ? attrValue(next[1], "href") : null;
+  let nextHref = next ? attrValue(next[1], "href") : null;
+  if (!nextHref) {
+    const current = Number(new URL(pageUrl).searchParams.get("page") ?? "0");
+    const pager = /<nav\b[^>]*(?:usa-pagination|pager)[^>]*>([\s\S]*?)<\/nav\s*>/i.exec(html)?.[1] ?? "";
+    for (const m of pager.matchAll(/<a\b([^>]*)>/gi)) {
+      const href = attrValue(m[1], "href");
+      const to = href ? /[?&]page=(\d+)/.exec(decodeEntities(href)) : null;
+      if (href && to && Number(to[1]) === current + 1) {
+        nextHref = decodeEntities(href);
+        break;
+      }
+    }
+  }
   return { recognized: Boolean(table) || emptyView, rows, agencyFilter, nextUrl: nextHref ? resolveUrl(nextHref, pageUrl) : null, notes };
 }
 

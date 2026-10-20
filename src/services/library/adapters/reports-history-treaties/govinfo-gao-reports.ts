@@ -8,8 +8,8 @@ import type { SitemapEntry } from "./parse";
 // keeps as an archive (its sitemap index lists one sitemap per year, 1989
 // to 2008, and no new years).
 //
-// - Listing: GovInfo's public sitemaps (sitemap index → one sitemap per
-//   year → one details page per package, "GAOREPORTS-GAO-05-399"). The
+// - Listing: GovInfo's public sitemaps (sitemap index, then one sitemap per
+//   year, then one details page per package, "GAOREPORTS-GAO-05-399"). The
 //   sitemaps carry no titles, so each package's MODS record is read to
 //   decide: a report is kept when its title or GAO's subject terms use an
 //   immigration term (./parse.ts, immigrationTerms; "border security" alone, which GAO also uses

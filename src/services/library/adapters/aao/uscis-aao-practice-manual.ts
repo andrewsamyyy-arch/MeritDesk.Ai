@@ -12,10 +12,10 @@ import { parseManualPage, parseManualToc } from "./parse";
 // Reviewed/Updated" date.
 //
 // - Daily and backfill: the Table of Contents and the front page, nine pages
-//   in all. The contents list says nothing about a page's changes and the
-//   site's validators change on every request, so every page is fetched
-//   each day (no fingerprint); a page whose text and facts are unchanged is
-//   only marked checked.
+//   in all. The contents list says nothing about a page's changes, so every
+//   page is listed each day (no fingerprint) and fetched with a conditional
+//   GET (uscis.gov answers 304 for an unchanged page); a page whose text and
+//   facts are unchanged is only marked checked.
 //
 // US government work: public domain, stored in full.
 
@@ -96,10 +96,6 @@ export const uscisAaoPracticeManualAdapter: LibrarySourceAdapter = {
       },
     };
   },
-
-  legalUpdateItem(document) {
-    // A page the daily run finds for the first time: a new chapter of the manual.
-    const reviewed = (document.metadata?.statedDates as { lastReviewedUpdated?: string } | undefined)?.lastReviewedUpdated ?? null;
-    return { itemType: "Practice Manual", publishedDateText: reviewed, listedOnUrl: TOC_URL };
-  },
+  // No legalUpdateItem: the legal-update feed follows the USCIS Policy Manual and EOIR's manuals, not this one
+  // (docs/LIBRARY.md 2.4); a revised chapter is a new version of its page, which the feed does not report anyway.
 };

@@ -2,7 +2,7 @@ import { parseStatedDate } from "@/services/monitoring/parse/dates";
 import { anchors, resolveUrl } from "../../extract/html";
 import { LibraryLayoutError, type BackfillChunk, type DocumentRef, type FetchDocumentResult, type LibraryAdapterContext, type LibrarySourceAdapter } from "../../types";
 import { fetchFileText, fileFields, fileMetadata, fingerprintOf, IMMIGRATION_TERMS } from "./common";
-import { parseIcrDocuments, parseIcrXml, type IcrRecord } from "./parse";
+import { parseIcrDocuments, parseIcrPage, parseIcrXml, type IcrRecord } from "./parse";
 
 // OMB's records of the immigration agencies' information collections under
 // the Paperwork Reduction Act, on reginfo.gov (OIRA): each information
@@ -140,21 +140,30 @@ export const ombPraSupportingStatementsAdapter: LibrarySourceAdapter = {
     const { recognized, documents } = parseIcrDocuments(text, pageResponse.url);
     if (!recognized) return { kind: "skip", reason: `${ref.url} does not show the ICR documents table.` };
     const statementA = documents.find((d) => d.kind === "supporting_statement_a");
+    // The daily reports carry no abstract, status, type or forms; the ICR page states them.
+    const page = parseIcrPage(icrHtml);
+    const abstract = r.abstract ?? page?.abstract ?? null;
+    const formNumbers = r.formNumbers.length ? r.formNumbers : (page?.formNumbers ?? []);
     const metadata: Record<string, unknown> = {
       icrReferenceNumber: r.icrReferenceNumber,
       ombControlNumber: r.ombControlNumber,
       agencyCode: r.agencyCode,
-      ...(r.abstract ? { summary: r.abstract, summaryKind: "ICR abstract" } : {}),
+      ...(page?.agency ? { agencySubagency: page.agency } : {}),
+      ...(page?.agencyTrackingNumber ? { agencyTrackingNumber: page.agencyTrackingNumber } : {}),
+      ...(abstract ? { summary: abstract, summaryKind: "ICR abstract" } : {}),
       ...(r.icrType ? { icrType: r.icrType } : {}),
-      ...(r.status ? { status: r.status } : {}),
-      formNumbers: r.formNumbers,
+      ...(page?.collectionType ? { collectionType: page.collectionType } : {}),
+      ...(page?.reviewType ? { reviewType: page.reviewType } : {}),
+      ...(r.status || page?.status ? { status: r.status ?? page?.status } : {}),
+      ...(page?.conclusionAction ? { oiraConclusionAction: page.conclusionAction } : {}),
+      formNumbers,
       cfrCitations: r.cfrCitations,
       icrPage: icrResponse.url,
       documentsPage: pageResponse.url,
       documents: documents.map((d) => ({ kind: d.kind, label: d.label, file: d.fileName, url: d.url, uploaded: d.uploaded })),
       statedDates: {
-        ...(r.concludedDate ? { oiraConcluded: r.concludedDate } : {}),
-        ...(r.submissionDate ? { submitted: r.submissionDate } : {}),
+        ...(r.concludedDate ? { oiraConcluded: r.concludedDate } : page?.conclusionDate ? { oiraConcluded: page.conclusionDate } : {}),
+        ...(r.submissionDate ? { submitted: r.submissionDate } : page?.receivedDate ? { receivedInOira: page.receivedDate } : {}),
         ...(r.expirationDate ? { expires: r.expirationDate } : {}),
         ...(statementA?.uploaded ? { supportingStatementUploaded: statementA.uploaded } : {}),
       },
@@ -165,7 +174,7 @@ export const ombPraSupportingStatementsAdapter: LibrarySourceAdapter = {
       title: `${r.title} (OMB ${r.ombControlNumber ?? "control number not assigned"}): Supporting Statement A`,
       citations: [...(r.ombControlNumber ? [`OMB No. ${r.ombControlNumber}`] : []), `ICR ${r.icrReferenceNumber}`],
       agency: (r.agencyCode && AGENCY_NAMES[r.agencyCode]) || null,
-      publishedDate: parseStatedDate(r.concludedDate ?? r.submissionDate),
+      publishedDate: parseStatedDate(r.concludedDate ?? page?.conclusionDate ?? r.submissionDate ?? page?.receivedDate),
       precedentialStatus: "not_applicable" as const,
     };
     if (!statementA) {

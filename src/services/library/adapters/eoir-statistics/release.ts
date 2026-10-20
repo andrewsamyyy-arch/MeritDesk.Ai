@@ -19,6 +19,14 @@ import { entryDataOffset, locateCentralDirectory, parseCentralDirectory, ZIP_TAI
 /** Bytes per range request for a streamed entry. */
 export const STREAM_CHUNK_BYTES = 32 * 1024 * 1024;
 
+/**
+ * Timeout for the small range requests (the end of the file, the central
+ * directory, the lookup tables, an entry's header). fileshare.eoir.justice.gov
+ * can take over a minute to start answering a range of its 4.5 GB file (a
+ * live probe timed out once at the default 60 seconds), so they get three.
+ */
+const SMALL_RANGE_TIMEOUT_MS = 3 * 60 * 1000;
+
 export type ReleaseDirectory = {
   url: string;
   /** The response that read the end of the file (its validators identify the release). */
@@ -58,7 +66,7 @@ export async function readReleaseDirectory(
   url: string,
   conditional: KnownFetch | null = null
 ): Promise<{ notModified: true; response: LibraryHttpResponse } | ({ notModified: false } & ReleaseDirectory)> {
-  const tailResponse = await http.get(url, { expect: "any", maxBytes: ZIP_TAIL_BYTES + 1024, headers: { Range: `bytes=-${ZIP_TAIL_BYTES}` }, conditional });
+  const tailResponse = await http.get(url, { expect: "any", maxBytes: ZIP_TAIL_BYTES + 1024, timeoutMs: SMALL_RANGE_TIMEOUT_MS, headers: { Range: `bytes=-${ZIP_TAIL_BYTES}` }, conditional });
   if (tailResponse.notModified) return { notModified: true, response: tailResponse };
   checkPartial(tailResponse, null, "the end of the release file");
   const location = locateCentralDirectory(tailResponse.body);
@@ -72,6 +80,7 @@ export async function readReleaseDirectory(
     const response = await http.get(tailResponse.url, {
       expect: "any",
       maxBytes: location.centralDirectorySize + 1024,
+      timeoutMs: SMALL_RANGE_TIMEOUT_MS,
       headers: rangeHeaders(`bytes=${location.centralDirectoryOffset}-${end}`, etag),
     });
     checkPartial(response, location.centralDirectorySize, "the release's central directory", etag);
@@ -127,7 +136,7 @@ export async function readSmallEntries(
   if (last - start + 1 > maxSpanBytes) {
     throw new ReleaseReadError(`The entries asked for span ${last - start + 1} bytes of the archive, more than the ${maxSpanBytes} this reader fetches in one request.`);
   }
-  const response = await http.get(release.url, { expect: "any", maxBytes: last - start + 1 + 1024, headers: rangeHeaders(`bytes=${start}-${last}`, release.etag) });
+  const response = await http.get(release.url, { expect: "any", maxBytes: last - start + 1 + 1024, timeoutMs: SMALL_RANGE_TIMEOUT_MS, headers: rangeHeaders(`bytes=${start}-${last}`, release.etag) });
   checkPartial(response, last - start + 1, "the release's small files", release.etag);
   for (const entry of entries) {
     const at = entry.localHeaderOffset - start;
@@ -161,6 +170,7 @@ export async function* streamEntry(http: LibraryHttp, release: ReleaseDirectory,
   const header = await http.get(release.url, {
     expect: "any",
     maxBytes: 2048,
+    timeoutMs: SMALL_RANGE_TIMEOUT_MS,
     headers: rangeHeaders(`bytes=${entry.localHeaderOffset}-${entry.localHeaderOffset + 1023}`, release.etag),
   });
   checkPartial(header, null, `the header of ${entry.name}`, release.etag);

@@ -29,13 +29,32 @@ const ARCHIVE_URL = "https://www.dol.gov/agencies/eta/foreign-labor/news/archive
 const FAQ_URL = "https://www.dol.gov/agencies/eta/foreign-labor/faqs/print";
 const AGENCY = "U.S. Department of Labor, Employment and Training Administration, Office of Foreign Labor Certification";
 
-function announcementId(a: OflcAnnouncement): string {
-  return `${a.date ?? a.dateText}:${sha256Hex(a.headingLine.replace(/\s+/g, " ").trim().toLowerCase()).slice(0, 12)}`;
+/** Whether the heading says more than its date (the archive's bold lead is often only "June 16, 2005,"). */
+function hasHeading(a: OflcAnnouncement): boolean {
+  return /[A-Za-z]{3}/.test(a.heading);
 }
 
-/** The heading without its date, or the whole heading line when the heading is only a date. */
+/** The entry's first sentence as printed ("H-1B Visa Extensions."), for an entry whose heading is only its date. */
+function firstSentence(a: OflcAnnouncement): string {
+  const text = htmlToDocumentText(a.html).replace(/\s+/g, " ").trim();
+  const end = text.search(/[.!?](?:\s|$)/);
+  return (end > 0 ? text.slice(0, end + 1) : text).slice(0, 200).trim();
+}
+
+/**
+ * The date and a hash of the heading as printed; when the heading is only
+ * the date, of the first sentence too, since the archive has days with two
+ * such entries.
+ */
+function announcementId(a: OflcAnnouncement): string {
+  const key = hasHeading(a) ? a.headingLine : `${a.headingLine} ${firstSentence(a)}`;
+  return `${a.date ?? a.dateText}:${sha256Hex(key.replace(/\s+/g, " ").trim().toLowerCase()).slice(0, 12)}`;
+}
+
+/** The heading without its date; for a heading that is only a date, the entry's first sentence (or the date when the entry has no text). */
 function announcementTitle(a: OflcAnnouncement): string {
-  return /[A-Za-z]{3}/.test(a.heading) ? a.heading : a.headingLine.replace(/[\s,.:]+$/, "");
+  if (hasHeading(a)) return a.heading;
+  return firstSentence(a).replace(/[.]$/, "") || a.headingLine.replace(/[\s,.:]+$/, "");
 }
 
 type AnnouncementListing = { page: string; dateText: string; heading: string };
