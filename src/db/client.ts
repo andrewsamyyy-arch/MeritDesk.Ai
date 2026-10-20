@@ -94,18 +94,38 @@ export async function withTenantContext<T>(
 }
 
 /**
+ * The statement_timeout of a withGlobalReadContext transaction unless the
+ * caller sets another. Any signed-in member of any firm, and any skill run,
+ * can start these reads, and the database is shared with every tenant's
+ * work, so no one read may hold it for long.
+ */
+export const GLOBAL_READ_STATEMENT_TIMEOUT_MS = 10_000;
+
+/**
  * Reads of the global, read-only tables (the library, src/services/library/)
  * that are not tenant data and need no service role: a READ ONLY
  * transaction with neither app.tenant_id nor app.is_service_role set, so
  * only their global_read policy applies, nothing can be written through it,
  * and no tenant table returns a row. Used by the /library pages and the
  * skill runs' library tools.
+ *
+ * Every statement in it is cancelled after statementTimeoutMs (default
+ * GLOBAL_READ_STATEMENT_TIMEOUT_MS; set_config(..., true), so it ends with the
+ * transaction). The worker's library jobs and the command-line loaders pass
+ * null: they run in the background and are not started by a request.
  */
-export async function withGlobalReadContext<T>(callback: (tx: typeof db) => Promise<T>): Promise<T> {
+export async function withGlobalReadContext<T>(
+  callback: (tx: typeof db) => Promise<T>,
+  options: { statementTimeoutMs?: number | null } = {}
+): Promise<T> {
   await assertDatabaseRoleEnforcesRls();
+  const timeoutMs = options.statementTimeoutMs === undefined ? GLOBAL_READ_STATEMENT_TIMEOUT_MS : options.statementTimeoutMs;
   try {
     return await db.transaction(
-      async (tx) => callback(tx as unknown as typeof db),
+      async (tx) => {
+        if (timeoutMs !== null) await tx.execute(sql`select set_config('statement_timeout', ${String(Math.max(1, Math.round(timeoutMs)))}, true)`);
+        return callback(tx as unknown as typeof db);
+      },
       { accessMode: "read only" }
     );
   } catch (err) {

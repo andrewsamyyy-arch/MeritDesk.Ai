@@ -198,14 +198,18 @@ async function readCapped(res: Response, maxBytes: number, url: string): Promise
 // ---------------------------------------------------------------------------
 
 type RobotsEntry = { policy: RobotsPolicy; expiresAt: number; note: string | null };
+// Keyed by origin and robots token: the library and the legal-update monitor
+// crawl under different tokens in one worker, and a group naming one of them
+// must not decide what the other may fetch.
 const robotsCache = new Map<string, RobotsEntry>();
 const robotsInFlight = new Map<string, Promise<RobotsEntry>>();
 
 async function loadRobots(url: URL, options: PoliteFetchOptions): Promise<RobotsEntry> {
   const origin = `https://${url.hostname.toLowerCase()}`;
-  const cached = robotsCache.get(origin);
+  const key = `${origin}|${options.robotsToken.toLowerCase()}`;
+  const cached = robotsCache.get(key);
   if (cached && cached.expiresAt > Date.now()) return cached;
-  const pending = robotsInFlight.get(origin);
+  const pending = robotsInFlight.get(key);
   if (pending) return pending;
   const work = (async (): Promise<RobotsEntry> => {
     let entry: RobotsEntry;
@@ -251,15 +255,15 @@ async function loadRobots(url: URL, options: PoliteFetchOptions): Promise<Robots
         `robots.txt on ${url.hostname} asks for ${delay} seconds between requests; requests are spaced ${MAX_HOST_SPACING_MS / 1000} seconds apart, the most this client waits.`
       );
     }
-    setCrawlDelay(gateKey(url.hostname), delay);
-    robotsCache.set(origin, entry);
+    setCrawlDelay(gateKey(url.hostname), options.robotsToken, delay);
+    robotsCache.set(key, entry);
     return entry;
   })();
-  robotsInFlight.set(origin, work);
+  robotsInFlight.set(key, work);
   try {
     return await work;
   } finally {
-    robotsInFlight.delete(origin);
+    robotsInFlight.delete(key);
   }
 }
 

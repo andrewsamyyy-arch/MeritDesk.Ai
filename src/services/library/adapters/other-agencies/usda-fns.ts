@@ -23,6 +23,13 @@ import { elementContent, firstH1, parseSitemap, pathId, usdaUpdatedLine } from "
 // requests whose User-Agent mentions robots or crawling: see the hand-off
 // note on the library's User-Agent. US government work: public domain,
 // stored in full.
+//
+// Until the site lets the collector through, the source is kept up to date
+// by import from the official site (../../manual-import.ts): a guidance page
+// saved as HTML, whose address must pass the same test the sitemap's
+// entries do, and, for a page that frames a memorandum, that PDF as the
+// linked file (the collector reads both; the import says which PDF). The
+// sitemap's lastmod, which only the sitemap states, is left out.
 
 const HOSTS = ["www.fna.usda.gov", "www.fns.usda.gov", "www.usda.gov"] as const;
 const SITEMAP_URL = "https://www.fna.usda.gov/sitemap.xml";
@@ -134,5 +141,29 @@ export const usdaFnsNoncitizenAdapter: LibrarySourceAdapter = {
         fetch: { response },
       },
     };
+  },
+
+  manualImportPaths: [
+    {
+      // The sitemap test (WANTED, not UNWANTED) as one pattern.
+      path: /^(?!\/(?:contact|research)\/)(?=[^?#]*(?:alien|non-?citizen|citizenship|immigra|refugee|asylee))\/[^?#]+$/i,
+      hosts: ["www.fna.usda.gov", "www.fns.usda.gov"],
+      file: "html",
+      role: "document",
+      label: "A guidance page on www.fna.usda.gov whose address names aliens, noncitizens, citizenship, immigrants, refugees or asylees, saved as HTML",
+    },
+    {
+      path: /\.pdf$/i,
+      file: "pdf",
+      role: "linked",
+      label: "For a page that shows a memorandum in a frame: that memorandum's PDF (often on www.usda.gov), downloaded as it is",
+    },
+  ],
+  manualImportIntervalDays: 100,
+  async parseImported(ctx, input) {
+    const path = new URL(input.url).pathname;
+    if (!WANTED.test(path) || UNWANTED.test(path)) return { kind: "skip", reason: `${input.url} is not a page this source collects.` };
+    const ref: DocumentRef = { externalId: pathId(input.url), url: input.url, title: path };
+    return usdaFnsNoncitizenAdapter.fetchDocument(ctx, ref);
   },
 };

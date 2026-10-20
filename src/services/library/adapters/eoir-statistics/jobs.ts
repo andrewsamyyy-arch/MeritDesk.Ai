@@ -46,7 +46,7 @@ export function stopEoirStatsJobs(): void {
 
 const transactions: LibraryTransactions = {
   write: (fn) => withServiceContext((tx) => fn(tx)),
-  read: (fn) => withGlobalReadContext((tx) => fn(tx)),
+  read: (fn) => withGlobalReadContext((tx) => fn(tx), { statementTimeoutMs: null }),
 };
 
 function paused(): string | null {

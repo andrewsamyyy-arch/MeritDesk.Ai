@@ -1,4 +1,5 @@
 import Link from "next/link";
+import { isQueryCanceledError } from "@/lib/errors/safe-error";
 import { getCurrentTenant } from "@/lib/tenant";
 import { getLibraryGroup, isLibraryGroupCode, LIBRARY_GROUPS } from "@/services/library/groups";
 import { loadLibrarySources, searchLibraryForPage } from "@/services/library/service";
@@ -56,8 +57,10 @@ export default async function LibrarySearchPage({
         offset,
       });
     }
-  } catch {
-    error = "The search could not be run. Check the query (unbalanced quotes are fine; very long queries are cut) and try again.";
+  } catch (err) {
+    error = isQueryCanceledError(err)
+      ? "The search could not be run: it took too long. Add words, a source, a court or a date range to narrow it, and try again."
+      : "The search could not be run. Check the query (unbalanced quotes are fine; very long queries are cut) and try again.";
   }
 
   const pageHref = (nextOffset: number) => {
@@ -157,6 +160,7 @@ export default async function LibrarySearchPage({
                 : `Newest documents, ${offset + 1}-${offset + result.hits.length}.`}
             {result.citation && result.citation.kind !== "other" ? ` Read as the citation ${result.citation.normalized}.` : ""}
             {result.hits.some((h) => h.matchedBy === "title_similarity") ? " No word matched; these titles are similar to the search." : ""}
+            {q && result.order === "date" && result.hits.length > 0 ? " Too many documents match to rank them by relevance, so they are listed newest first; add words or filters to narrow the search." : ""}
           </p>
           {result.hits.map((hit) => {
             const precedent = precedentialBadge(hit.precedentialStatus);

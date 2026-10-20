@@ -3,8 +3,10 @@ import crypto from "node:crypto";
 import type Anthropic from "@anthropic-ai/sdk";
 import { z } from "zod";
 import { withGlobalReadContext } from "@/db/client";
+import { isQueryCanceledError } from "@/lib/errors/safe-error";
 import { LIBRARY_GROUP_CODES } from "@/services/library/groups";
 import {
+  LIBRARY_SEARCH_TIMEOUT_MS,
   lookupCitation,
   readDocument,
   searchLibrary,
@@ -183,9 +185,13 @@ async function executeSearch(input: unknown, ctx: ToolExecutionContext) {
         country: q.country,
         limit: SEARCH_RESULTS_PER_CALL,
         offset: q.offset,
-      })
+      }),
+      { statementTimeoutMs: LIBRARY_SEARCH_TIMEOUT_MS }
     );
   } catch (err) {
+    if (isQueryCanceledError(err)) {
+      return { content: "The library search took too long and was stopped: the query matches too much. Search again with more specific words (a quoted phrase, a case name, a citation) or filters (groups, sources, court, dates).", isError: true };
+    }
     return { content: `The library search failed (${err instanceof Error ? err.message : String(err)}). Try again, or work without the library and say so.`, isError: true };
   }
   const offset = q.offset ?? 0;
@@ -197,7 +203,7 @@ async function executeSearch(input: unknown, ctx: ToolExecutionContext) {
   const lines = [
     HEADER,
     "",
-    `Library search for "${q.query}": showing ${offset + 1}-${offset + result.hits.length} of ${result.total}${result.totalCapped ? "+" : ""}.${result.citation ? ` Read as the citation ${result.citation.normalized}.` : ""}`,
+    `Library search for "${q.query}": showing ${offset + 1}-${offset + result.hits.length} of ${result.total}${result.totalCapped ? "+" : ""}.${result.citation ? ` Read as the citation ${result.citation.normalized}.` : ""}${result.order === "date" ? " Too many documents match to rank them by relevance, so these are the newest; search again with more specific words or filters." : ""}`,
     "",
     ...result.hits.flatMap((hit, i) => [...hitLines(hit, offset + i + 1), ""]),
     offset + result.hits.length < result.total ? `More results: call search_library again with offset ${offset + result.hits.length}.` : "",

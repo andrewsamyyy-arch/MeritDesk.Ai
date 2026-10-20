@@ -68,3 +68,19 @@ export function excerpt(text: string, maxChars: number): string {
   const cut = sentence > maxChars * 0.5 ? sentence + 1 : Math.max(head.lastIndexOf(" "), maxChars * 0.8);
   return `${head.slice(0, Math.floor(cut)).trimEnd()} [...]`;
 }
+
+/**
+ * Whether two addresses name the same page: same host (any case) and path,
+ * ignoring a trailing slash, the query and the fragment. Used to match an
+ * imported page to the link a listing page gives for it (../manual-import.ts).
+ */
+export function sameAddress(a: string, b: string): boolean {
+  try {
+    const x = new URL(a);
+    const y = new URL(b);
+    const path = (u: URL) => u.pathname.replace(/\/+$/, "") || "/";
+    return x.hostname.toLowerCase() === y.hostname.toLowerCase() && path(x) === path(y);
+  } catch {
+    return false;
+  }
+}

@@ -1,6 +1,15 @@
 import { parseStatedDate } from "@/services/monitoring/parse/dates";
-import { LibraryLayoutError, type BackfillChunk, type DocumentRef, type FetchDocumentResult, type LibraryAdapterContext, type LibrarySourceAdapter } from "../../types";
-import { sha256Hex } from "../../text";
+import {
+  LibraryLayoutError,
+  type BackfillChunk,
+  type DocumentRef,
+  type FetchDocumentResult,
+  type LibraryAdapterContext,
+  type LibrarySourceAdapter,
+  type ManualImportInput,
+  type ManualImportPath,
+} from "../../types";
+import { sameAddress, sha256Hex } from "../../text";
 import { cachedPage, chunkOf, fetchFileText, fileFields, fileMetadata, fingerprintOf, isPdfUrl, pageText, type FileText } from "./common";
 import { acfArticle, acfBody, acfDates, acfLead, parseAcfGuideToc, parseOrrLetterTables, parseShortUsDate, pathId, type OrrLetterRow } from "./parse";
 
@@ -29,6 +38,17 @@ import { acfArticle, acfBody, acfDates, acfLead, parseAcfGuideToc, parseOrrLette
 // challenge, robots.txt included, so this collector needs the library's
 // User-Agent in that form (see the hand-off note); it never tries to pass a
 // challenge. US government work: public domain, stored in full.
+//
+// Until acf.gov lets the collector through, the three sources are kept up
+// to date by import from the official site (../../manual-import.ts): a page
+// saved as HTML or a PDF downloaded as it is, with the page that lists it
+// as the linked file. A guide page's table of contents gives its guide and
+// link label (and a PDF its title, which only the table states); it is
+// optional for a guide page, whose own lead gives its title. A letter's
+// number, title and date are stated only in ORR's table of letters, so the
+// table page is required, and the letter is matched to its row by address
+// or, when the table links an address that redirects, by the number the
+// letter's own subtitle states ("Policy Letter 26-01").
 
 const HOSTS = ["acf.gov", "www.acf.gov", "www.acf.hhs.gov"] as const;
 const AGENCY = "U.S. Department of Health and Human Services, Administration for Children and Families, Office of Refugee Resettlement";
@@ -137,6 +157,68 @@ async function urmRefs(ctx: LibraryAdapterContext): Promise<DocumentRef[]> {
   return [...guide, ...more.filter((r) => !seen.has(r.externalId))];
 }
 
+// ---------------------------------------------------------------------------
+// Import from the official site (../../manual-import.ts)
+
+/** A page that lists a source's pages and files: a guide's table of contents, or a table of letters. */
+type ImportListingPage = { url: string; label: string; guide?: string; filter?: (link: { url: string; label: string }) => boolean };
+
+const UAC_TOCS: readonly ImportListingPage[] = [
+  { url: UAC_GUIDE_URL, label: "the policy guide's table of contents", guide: "Unaccompanied Alien Children Bureau Policy Guide" },
+  { url: UAC_FIELD_GUIDANCE_URL, label: "the field guidance page", guide: "Unaccompanied Alien Children Bureau Field Guidance" },
+];
+
+const URM_TOCS: readonly ImportListingPage[] = [
+  { url: URM_GUIDE_URL, label: "the URM guide's table of contents", guide: "Unaccompanied Refugee Minors Policy Guide" },
+  {
+    url: URM_POLICY_URL,
+    label: "the Refugee Program Bureau's policy page (for the 1987 URM guidelines)",
+    guide: "Unaccompanied Refugee Minors guidelines (1987)",
+    filter: (p) => /URM Guidelines|statement-goals-priorities-standards-and-guidelines/i.test(`${p.label} ${p.url}`),
+  },
+];
+
+function exactPath(url: string): RegExp {
+  return new RegExp(`^${new URL(url).pathname.replace(/[.*+?^${}()|[\]\\/]/g, "\\$&")}$`, "i");
+}
+
+/** The pages and files an ORR import may name, and the listing pages it may give with them. */
+function orrImportPaths(listings: readonly ImportListingPage[]): ManualImportPath[] {
+  return [
+    { path: /^\/orr\/[^?#]+$/, file: "html", role: "document", label: "A page on acf.gov under /orr/, saved as HTML" },
+    { path: /^\/(?:sites\/default|system)\/files\/[^?#]+\.pdf$/i, file: "pdf", role: "document", label: "A PDF on acf.gov (.../files/documents/orr/...pdf), downloaded as it is" },
+    ...listings.map((l) => ({ path: exactPath(l.url), file: "html" as const, role: "linked" as const, label: `${l.label}, ${l.url}` })),
+  ];
+}
+
+/**
+ * A guide page or file imported by hand, as the guide's table of contents
+ * lists it when that page was given (required for a PDF, whose title only
+ * the table states). A page the table links at another address (one that
+ * redirects to it) is kept without the link's label, with a note.
+ */
+async function importedGuideRef(ctx: LibraryAdapterContext, input: ManualImportInput, tocs: readonly ImportListingPage[]): Promise<DocumentRef | { skip: string }> {
+  const id = pathId(input.url);
+  const pdf = isPdfUrl(input.url);
+  if (!input.linked) {
+    if (pdf) return { skip: `A PDF's title is stated only on the page that lists it: give ${tocs.map((t) => t.url).join(" or ")} as the linked file.` };
+    return { externalId: id, url: input.url, title: id };
+  }
+  const toc = tocs.find((t) => sameAddress(t.url, input.linked!.url));
+  if (!toc) return { skip: `The linked page must be ${tocs.map((t) => `${t.label} (${t.url})`).join(" or ")}.` };
+  const { text, response } = await cachedPage(ctx, input.linked.url);
+  const article = acfArticle(text);
+  const links = (article ? parseAcfGuideToc(article, response.url) : []).filter((p) => toc.filter?.(p) ?? true);
+  if (links.length === 0) throw new LibraryLayoutError(input.linked.url, "no guide pages in the table of contents");
+  const link = links.find((p) => sameAddress(p.url, input.url));
+  if (!link) {
+    if (pdf) return { skip: `The page given (${toc.url}) does not link ${input.url}, so the collector would not collect it.` };
+    ctx.note(`${toc.url} does not link ${input.url} at that address (its links can lead there through a redirect), so the link's label is not recorded.`);
+    return { externalId: id, url: input.url, title: id };
+  }
+  return { externalId: id, url: input.url, title: link.label, listing: { label: link.label, listedOn: toc.url, guide: toc.guide ?? "" } satisfies PageListing };
+}
+
 export const orrUacPolicyGuideAdapter: LibrarySourceAdapter = {
   code: "orr_uac_policy_guide",
   group: "other-agency-guidance",
@@ -160,6 +242,13 @@ export const orrUacPolicyGuideAdapter: LibrarySourceAdapter = {
   },
   fetchDocument(ctx, ref) {
     return fetchGuidePage(ctx, ref, "manual_section");
+  },
+
+  manualImportPaths: orrImportPaths(UAC_TOCS),
+  manualImportIntervalDays: 35,
+  async parseImported(ctx, input) {
+    const ref = await importedGuideRef(ctx, input, UAC_TOCS);
+    return "skip" in ref ? { kind: "skip", reason: ref.skip } : fetchGuidePage(ctx, ref, "manual_section");
   },
 };
 
@@ -187,32 +276,69 @@ export const orrUrmPolicyGuideAdapter: LibrarySourceAdapter = {
   fetchDocument(ctx, ref) {
     return fetchGuidePage(ctx, ref, "manual_section");
   },
+
+  manualImportPaths: orrImportPaths(URM_TOCS),
+  manualImportIntervalDays: 35,
+  async parseImported(ctx, input) {
+    const ref = await importedGuideRef(ctx, input, URM_TOCS);
+    return "skip" in ref ? { kind: "skip", reason: ref.skip } : fetchGuidePage(ctx, ref, "manual_section");
+  },
 };
 
 type LetterListing = OrrLetterRow & { seriesName: string; listedOn: string };
 
+/** The refs one table of letters gives (into `refs`, keyed as the ids are). */
+async function letterPageRefs(ctx: LibraryAdapterContext, page: (typeof LETTER_PAGES)[number], refs: Map<string, DocumentRef>): Promise<DocumentRef[]> {
+  const { text, response } = await cachedPage(ctx, page.url);
+  const article = acfArticle(text);
+  const rows = article ? parseOrrLetterTables(article, response.url, page.series) : [];
+  if (rows.length === 0) throw new LibraryLayoutError(page.url, `no ${page.name} rows (title link, number, date)`);
+  const out: DocumentRef[] = [];
+  for (const row of rows) {
+    const id = `${page.series} ${row.number}`;
+    // A number listed twice (a letter and its FAQ) keeps both, the second by its own page.
+    const key = refs.has(id) ? `${id} ${pathId(row.url)}` : id;
+    if (refs.has(key)) continue;
+    const ref: DocumentRef = {
+      externalId: key,
+      url: row.url,
+      title: `${page.name} ${row.number}: ${row.title}`,
+      fingerprint: fingerprintOf(row.title, row.url, row.dateText, row.note),
+      listing: { ...row, seriesName: page.name, listedOn: page.url } satisfies LetterListing,
+    };
+    refs.set(key, ref);
+    out.push(ref);
+  }
+  return out;
+}
+
 async function letterRefs(ctx: LibraryAdapterContext): Promise<DocumentRef[]> {
   const refs = new Map<string, DocumentRef>();
-  for (const page of LETTER_PAGES) {
-    const { text, response } = await cachedPage(ctx, page.url);
-    const article = acfArticle(text);
-    const rows = article ? parseOrrLetterTables(article, response.url, page.series) : [];
-    if (rows.length === 0) throw new LibraryLayoutError(page.url, `no ${page.name} rows (title link, number, date)`);
-    for (const row of rows) {
-      const id = `${page.series} ${row.number}`;
-      // A number listed twice (a letter and its FAQ) keeps both, the second by its own page.
-      const key = refs.has(id) ? `${id} ${pathId(row.url)}` : id;
-      if (refs.has(key)) continue;
-      refs.set(key, {
-        externalId: key,
-        url: row.url,
-        title: `${page.name} ${row.number}: ${row.title}`,
-        fingerprint: fingerprintOf(row.title, row.url, row.dateText, row.note),
-        listing: { ...row, seriesName: page.name, listedOn: page.url } satisfies LetterListing,
-      });
-    }
-  }
+  for (const page of LETTER_PAGES) await letterPageRefs(ctx, page, refs);
   return [...refs.values()];
+}
+
+/**
+ * A letter imported by hand, as its table lists it (the table page is
+ * required: the letter's number, title and date are stated only there):
+ * the row whose link is the letter's address, else the one whose number
+ * the letter's own subtitle states, when exactly one row has it.
+ */
+async function importedLetterRef(ctx: LibraryAdapterContext, input: ManualImportInput): Promise<DocumentRef | { skip: string }> {
+  const tables = LETTER_PAGES.map((p) => p.url).join(", ");
+  if (!input.linked) return { skip: `A letter's number, title and date are stated only in ORR's tables of letters: give the table that lists it (${tables}) as the linked file.` };
+  const page = LETTER_PAGES.find((p) => sameAddress(p.url, input.linked!.url));
+  if (!page) return { skip: `The linked page must be one of ORR's tables of letters: ${tables}.` };
+  const refs = await letterPageRefs(ctx, page, new Map());
+  let ref = refs.find((r) => sameAddress(r.url, input.url));
+  if (!ref && !isPdfUrl(input.url)) {
+    const subtitle = acfLead(input.bytes.toString("utf-8")).subtitle?.trim() ?? "";
+    const number = new RegExp(`^${page.name}\\s+(\\d{2}-\\d{1,3}[A-Za-z]?)$`, "i").exec(subtitle)?.[1];
+    const rows = number ? refs.filter((r) => (r.listing as LetterListing).number === number) : [];
+    if (rows.length === 1) ref = rows[0];
+  }
+  if (!ref) return { skip: `The ${page.name} table given does not list ${input.url}, so the collector would not collect it.` };
+  return { ...ref, url: input.url };
 }
 
 /** Whether a letter's date falls within a year of the fiscal year its number names ("25-03": FY 2025, October 2024 to September 2025). */
@@ -275,5 +401,12 @@ export const orrRefugeeLettersAdapter: LibrarySourceAdapter = {
         },
       },
     };
+  },
+
+  manualImportPaths: orrImportPaths(LETTER_PAGES.map((p) => ({ url: p.url, label: `the ${p.name} table` }))),
+  manualImportIntervalDays: 35,
+  async parseImported(ctx, input) {
+    const ref = await importedLetterRef(ctx, input);
+    return "skip" in ref ? { kind: "skip", reason: ref.skip } : orrRefugeeLettersAdapter.fetchDocument(ctx, ref);
   },
 };

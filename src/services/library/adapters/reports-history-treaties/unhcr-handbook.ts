@@ -22,6 +22,14 @@ import { findLinkByText, parseUnhcrMediaPage } from "./parse";
 // refworld.org, which answers automated clients with a Cloudflare challenge
 // (HTTP 403), and www.unhcr.org's listings do not link them; they are not
 // collected (see the hand-off notes).
+//
+// www.unhcr.org refuses the collector on some days, so the source is kept up
+// to date by import from the official site (../../manual-import.ts): the
+// Handbook's publication page saved as HTML, with the "Handbooks and
+// toolkits" page as the optional linked file (the words it links the
+// Handbook with). The page must be the Handbook's: the import checks its
+// title as the listing checks the link. Only the record and the caption are
+// kept, as for the daily run.
 
 const LIST_URL = "https://www.unhcr.org/what-we-do/data-and-publications/handbooks-and-toolkits";
 const HOSTS = ["www.unhcr.org"] as const;
@@ -101,5 +109,29 @@ export const unhcrHandbookAdapter: LibrarySourceAdapter = {
         fetch: { response },
       },
     };
+  },
+
+  manualImportPaths: [
+    {
+      path: /^\/media\/[\w-]+$/,
+      file: "html",
+      role: "document",
+      label: "The Handbook's publication page (https://www.unhcr.org/media/handbook-procedures-and-criteria-determining-refugee-status-...), saved as HTML",
+    },
+    { path: /^\/what-we-do\/data-and-publications\/handbooks-and-toolkits$/, file: "html", role: "linked", label: `Optional: the "Handbooks and toolkits" page, ${LIST_URL}` },
+  ],
+  manualImportIntervalDays: 100,
+  async parseImported(ctx, input) {
+    const page = parseUnhcrMediaPage(input.bytes.toString("utf-8"), input.url);
+    if (!page || !HANDBOOK_LINK.test(page.title)) return { kind: "skip", reason: `${input.url} is not the Handbook's publication page.` };
+    let listing: Listing | undefined;
+    if (input.linked) {
+      // The listing links the Handbook through a redirect, so its link is matched by its words, as the daily run does.
+      const { text, response } = await ctx.http.getText(LIST_URL, { expect: "html" });
+      const link = findLinkByText(text, response.url, HANDBOOK_LINK);
+      if (!link) throw new LibraryLayoutError(LIST_URL, "no link to the refugee status determination Handbook");
+      listing = { linkText: link.text, listedOn: response.url };
+    }
+    return unhcrHandbookAdapter.fetchDocument(ctx, { externalId: "unhcr-rsd-handbook", url: input.url, title: page.title, ...(listing ? { listing } : {}) });
   },
 };

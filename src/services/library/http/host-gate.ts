@@ -43,8 +43,10 @@ type Waiter = {
 type HostState = {
   busy: boolean;
   lastStart: number;
-  /** Crawl-delay from robots.txt, in ms (0 when none). */
+  /** Crawl-delay from robots.txt, in ms (0 when none): the strictest of the
+   *  delays the host asks of each robots token this process crawls under. */
   crawlDelayMs: number;
+  delaysByToken: Map<string, number>;
   penaltyUntil: number;
   waiters: Waiter[];
   timer: NodeJS.Timeout | null;
@@ -56,7 +58,7 @@ let seq = 0;
 function state(host: string): HostState {
   let s = hosts.get(host);
   if (!s) {
-    s = { busy: false, lastStart: 0, crawlDelayMs: 0, penaltyUntil: 0, waiters: [], timer: null };
+    s = { busy: false, lastStart: 0, crawlDelayMs: 0, delaysByToken: new Map(), penaltyUntil: 0, waiters: [], timer: null };
     hosts.set(host, s);
   }
   return s;
@@ -69,8 +71,15 @@ export function hostSpacingMs(host: string): number {
   return Date.now() < s.penaltyUntil ? Math.min(base * 2, MAX_HOST_SPACING_MS) : base;
 }
 
-export function setCrawlDelay(host: string, seconds: number | null): void {
-  state(host).crawlDelayMs = seconds && seconds > 0 ? Math.round(seconds * 1000) : 0;
+/**
+ * Records the crawl-delay robots.txt gives one token. The library and the
+ * legal-update monitor share a host's gate, so the gate waits the longest
+ * delay asked of any token seen.
+ */
+export function setCrawlDelay(host: string, token: string, seconds: number | null): void {
+  const s = state(host);
+  s.delaysByToken.set(token.toLowerCase(), seconds && seconds > 0 ? Math.round(seconds * 1000) : 0);
+  s.crawlDelayMs = Math.max(0, ...s.delaysByToken.values());
 }
 
 /** The host answered 429 or 503: slow down for a while. */

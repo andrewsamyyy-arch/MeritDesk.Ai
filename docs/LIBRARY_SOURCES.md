@@ -8,30 +8,50 @@ The app's own library collects 93 sources from official government and court web
 |---|---|---|
 | Automatic | 74 | Nothing. The app checks these every day and downloads the full history in the background. |
 | Needs a free API key | 6 | Register for the key once; after that they are automatic. |
-| Manual | 13 | These sites block automated tools. Open them in a normal browser on the schedule below and import what changed. |
+| Manual | 13 | These sites block automated tools. Open them in a normal browser on the schedule below and import what changed with "Import from official site" on the Library page. |
 | Not collected yet | see the last section | Sources nobody can reach automatically today; get them manually if you need them. |
 
 Why some sites are manual: state.gov, travel.state.gov, acf.gov, usda.gov and unhcr.org use bot protection (Cloudflare or Akamai) that refuses automated tools from any country. The app will not disguise itself as a browser to get past that. You can also ask those agencies' webmasters to allow the collector, which identifies itself as `ImmigrationPracticePlatform-Library/1.0`; if they agree, the source becomes automatic.
 
 ## 1. Manual sources (open these yourself)
 
-How to import: until the "Import from official site" button is built on the Library page, save the page as PDF (or download the official PDF) and keep the official web address with it.
+These 13 sources are kept up to date by hand. Their daily automatic run is skipped (it would fail every day with HTTP 403), and the Library page shows each as "Manual import" with the date of its last import, and "Overdue" when nothing was imported within its expected interval (in brackets in the last column below).
 
-| Source | Official website | What to grab | How often |
+### How to import
+
+Importing is limited to the platform's operators: the Clerk user ids listed in `LIBRARY_IMPORT_ADMINS`. The library is shared by every firm, so an import changes what every firm reads; that is why no firm role, not even a firm's owner/admin, can do it. Operators see "Import from official site" on the Library page (`/library/import`).
+
+1. Open the official page in your own browser (the address in the table, then the page you need). Use the official site only, never a copy from the Internet Archive or anywhere else; the app refuses archive copies.
+2. Save it:
+   - a web page: the browser's "Save page as", format "Webpage, HTML only" ("Webpage, Complete" also works; "Webpage, Single File" (.mhtml) does not). A "Save as PDF" or printout of a web page is refused: the collector reads the page's HTML structure (the Visa Bulletin's charts, a reciprocity table), and a printout would not give the same document;
+   - a PDF the site publishes (ORR field guidance, some ORR letters, a USDA memorandum): download the file itself.
+3. On "Import from official site", choose the source, paste the official address from the browser's address bar once the page has loaded (many pages name their own address, and a different one is refused), and choose the saved file. At most 9 MB per file.
+4. Some sources take a linked page or file as well (the form lists them for each source):
+   - ORR letters (required): the table that lists the letter (Policy Letters, Dear Colleague Letters or State Letters), because a letter's number, title and date are stated only there;
+   - ORR guide PDFs (required) and guide pages (optional): the guide's table of contents, or the field guidance page;
+   - a USDA guidance page that shows a memorandum in a frame (required): that memorandum's PDF; if it is missing, the import says which PDF the page frames;
+   - travel.state.gov pages (optional, recommended): the index page that links the page (the Visa Bulletin page, the reciprocity index, the adoption or country information index, the list of posts), so the listing facts are the automatic run's (the country as the index names it, whether a bulletin is the current or upcoming one).
+5. Import. The app reads the file with the same parser the automatic collector uses for that address, checks it the same way, and stores it: a new document, a new version when anything changed, or "unchanged". The result links to the stored document.
+
+Every attempt is recorded in the library's import log (who, when, the address, the file's SHA-256 fingerprint, the outcome, refused attempts included), and the stored document carries `importedManually` with the importer, the time and the fingerprint. Facts that only a listing states, and that the import does not have, are left out rather than guessed: the State Department sitemap's modification time, the press-release feed's date line, the USDA sitemap's date. The page kinds each source takes are in its collector (`manualImportPaths`); a page of a kind not listed, or an address on another site, is refused.
+
+| Source | Official website | What to grab | How often (overdue after) |
 |---|---|---|---|
-| Country Reports on Human Rights Practices (State Department) | https://www.state.gov/reports-bureau-of-democracy-human-rights-and-labor/country-reports-on-human-rights-practices/ | Each country's report page (or the full-year PDF) | Once a year, when the State Department releases the new reports (usually spring) |
-| International Religious Freedom Reports (State Department) | https://www.state.gov/international-religious-freedom-reports/ | Each country's report page | Once a year, on release |
-| Trafficking in Persons Report country narratives (State Department) | https://www.state.gov/reports-office-to-monitor-and-combat-trafficking-in-persons/ | Each country narrative page (or the full-year PDF) | Once a year, on release (usually June) |
-| Visa Bulletin (State Department) | https://travel.state.gov/content/travel/en/legal/visa-law0/visa-bulletin.html | The new monthly Visa Bulletin page | Monthly, around mid-month when the next bulletin posts |
-| Consular post and National Visa Center instructions (State Department) | https://travel.state.gov/content/travel/en/us-visas/visa-information-resources/list-of-posts.html | The consular post pages your cases use | Monthly check, or when a case goes to that post |
-| Visa reciprocity and civil documents by country (State Department) | https://travel.state.gov/content/travel/en/us-visas/Visa-Reciprocity-and-Civil-Documents-by-Country.html | Reciprocity and civil documents pages for the countries you handle | Monthly check, or per case |
-| Intercountry adoption guidance (State Department) | https://travel.state.gov/content/travel/en/Intercountry-Adoption.html | Adoption guidance pages | Quarterly check, or per case |
-| State Department press releases on visas and immigration | https://www.state.gov/rss-feed/press-releases/feed/ | Visa-related press releases | Weekly check, or when you hear of a visa announcement |
-| ORR Unaccompanied Alien Children Bureau Policy Guide | https://acf.gov/orr/policy-guidance/uac-bureau-policy-guide | The UAC Bureau Policy Guide sections | Monthly check; ORR posts a change log on the page |
-| ORR Unaccompanied Refugee Minors Policy Guide | https://acf.gov/orr/policy-guidance/guide-eligibility-placement-services-URM | The URM eligibility and placement guide | Quarterly check |
-| ORR refugee benefits and eligibility letters | https://acf.gov/orr/policy-guidance/refugees | New refugee policy letters | Monthly check |
-| USDA nutrition programs: noncitizen eligibility guidance | https://www.fna.usda.gov/snap/recipient/eligibility/non-citizen | The SNAP noncitizen eligibility guidance pages | Quarterly check |
-| UNHCR Handbook on Procedures and Criteria for Determining Refugee Status | https://www.unhcr.org/what-we-do/data-and-publications/handbooks-and-toolkits | Nothing to copy (link only); confirm the link still works | Once a year. Note: unhcr.org sometimes lets the app through |
+| Country Reports on Human Rights Practices (State Department) | https://www.state.gov/reports-bureau-of-democracy-human-rights-and-labor/country-reports-on-human-rights-practices/ | Each country's report page on www.state.gov (https://www.state.gov/reports/YEAR-country-reports-on-human-rights-practices/COUNTRY/), saved as HTML. The full-year PDF and the 2009-2017 archive site are not imported | Once a year, when the State Department releases the new reports (usually spring) (400 days) |
+| International Religious Freedom Reports (State Department) | https://www.state.gov/international-religious-freedom-reports/ | Each country's report page on www.state.gov, saved as HTML | Once a year, on release (400 days) |
+| Trafficking in Persons Report country narratives (State Department) | https://www.state.gov/reports-office-to-monitor-and-combat-trafficking-in-persons/ | Each country narrative page on www.state.gov, saved as HTML | Once a year, on release (usually June) (400 days) |
+| Visa Bulletin (State Department) | https://travel.state.gov/content/travel/en/legal/visa-law0/visa-bulletin.html | The new monthly bulletin's page, saved as HTML; optionally the Visa Bulletin page itself as the linked page. Its charts are stored as the same priority-date rows the automatic run reads | Monthly, around mid-month when the next bulletin posts (35 days) |
+| Consular post and National Visa Center instructions (State Department) | https://travel.state.gov/content/travel/en/us-visas/visa-information-resources/list-of-posts.html | The post instruction, National Visa Center or immigrant visa process pages your cases use, saved as HTML; optionally the index page that links them | Monthly check, or when a case goes to that post (100 days) |
+| Visa reciprocity and civil documents by country (State Department) | https://travel.state.gov/content/travel/en/us-visas/Visa-Reciprocity-and-Civil-Documents-by-Country.html | The country pages you handle, saved as HTML; optionally the index page | Monthly check, or per case (100 days) |
+| Intercountry adoption guidance (State Department) | https://travel.state.gov/content/travel/en/Intercountry-Adoption.html | Adoption guidance and country information pages, saved as HTML; optionally the index page that links them | Quarterly check, or per case (100 days) |
+| State Department press releases on visas and immigration | https://www.state.gov/rss-feed/press-releases/feed/ | Each visa-related press release page, saved as HTML. A release that is not about visas or immigration is refused, as the automatic run leaves it out | Weekly check, or when you hear of a visa announcement (35 days) |
+| ORR Unaccompanied Alien Children Bureau Policy Guide | https://acf.gov/orr/policy-guidance/uac-bureau-policy-guide | The guide pages that changed (ORR posts a change log on the page), saved as HTML, or field guidance PDFs; the table of contents or the field guidance page as the linked page | Monthly check (35 days) |
+| ORR Unaccompanied Refugee Minors Policy Guide | https://acf.gov/orr/policy-guidance/guide-eligibility-placement-services-URM | The URM guide's pages, saved as HTML; the guide's table of contents as the linked page | Quarterly check (35 days) |
+| ORR refugee benefits and eligibility letters | https://acf.gov/orr/policy-guidance/refugees | Each new letter's page (or its PDF), with the table that lists it as the linked page | Monthly check (35 days) |
+| USDA nutrition programs: noncitizen eligibility guidance | https://www.fna.usda.gov/snap/recipient/eligibility/non-citizen | The SNAP noncitizen eligibility guidance pages, saved as HTML, with the framed memorandum's PDF as the linked file where a page shows one | Quarterly check (100 days) |
+| UNHCR Handbook on Procedures and Criteria for Determining Refugee Status | https://www.unhcr.org/what-we-do/data-and-publications/handbooks-and-toolkits | The Handbook's publication page, saved as HTML (only its record and link are kept, under UNHCR's terms); confirm the link still works | Once a year. Note: unhcr.org sometimes lets the app through (100 days) |
+
+To make a source automatic again when its site starts letting the collector through, take it off `LIBRARY_MANUAL_SOURCES` (on the worker and the web app).
 
 ## 2. Needs a free API key
 

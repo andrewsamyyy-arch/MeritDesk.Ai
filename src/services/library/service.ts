@@ -3,6 +3,7 @@ import { withGlobalReadContext } from "@/db/client";
 import { getLibraryOriginalUrl } from "@/lib/s3";
 import {
   documentOriginal,
+  LIBRARY_SEARCH_TIMEOUT_MS,
   listSources,
   readDocument,
   searchLibrary,
@@ -22,7 +23,7 @@ export async function loadLibrarySources(): Promise<LibrarySourceStatusRow[]> {
 }
 
 export async function searchLibraryForPage(params: LibrarySearchParams): Promise<LibrarySearchResult> {
-  return withGlobalReadContext((tx) => searchLibrary(tx, params));
+  return withGlobalReadContext((tx) => searchLibrary(tx, params), { statementTimeoutMs: LIBRARY_SEARCH_TIMEOUT_MS });
 }
 
 export async function loadLibraryDocument(id: string, offset: number): Promise<LibraryDocumentView | null> {

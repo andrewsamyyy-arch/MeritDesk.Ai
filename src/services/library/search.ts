@@ -18,6 +18,14 @@ export const MAX_READ_CHARS = 60_000;
 /** The headline (snippet) is computed over at most this much of the text. */
 const HEADLINE_TEXT_CHARS = 100_000;
 const COUNT_CAP = 1_000;
+/**
+ * Matching documents ranked at most. ts_rank_cd reads each match's whole
+ * vector, so a query matching more (a common word over the whole library)
+ * is listed newest first instead, and the result says so.
+ */
+export const RANK_CAP = 5_000;
+/** statement_timeout of one search (the /library search page and the skill runs' search_library tool). */
+export const LIBRARY_SEARCH_TIMEOUT_MS = 5_000;
 
 export type SourceFreshness = {
   code: string;
@@ -89,6 +97,8 @@ export type LibrarySearchParams = {
   includeWithdrawn?: boolean;
   limit?: number;
   offset?: number;
+  /** The PGlite check only: a lower RANK_CAP, so a few fixtures exceed it. */
+  rankCap?: number;
 };
 
 export type LibrarySearchHit = {
@@ -122,6 +132,11 @@ export type LibrarySearchResult = {
   totalCapped: boolean;
   /** The citation the query was read as, when it states one. */
   citation: FoundCitation | null;
+  /**
+   * How the hits are ordered: by relevance, or newest first when more than
+   * RANK_CAP documents match (a citation match still comes first).
+   */
+  order: "rank" | "date";
 };
 
 const ISO = /^\d{4}-\d{2}-\d{2}$/;
@@ -195,19 +210,26 @@ export async function searchLibrary(tx: LibraryDb, params: LibrarySearchParams):
   const citation = query ? extractCitations(query, 1, { citationOnlyForms: true })[0] ?? null : null;
 
   if (!query) {
-    // No query: the newest documents matching the filters.
+    // No query: the newest documents matching the filters, in the order of
+    // library_documents_newest_idx (0011); the page's rows are chosen
+    // first, so only they are read whole.
     const rows = resultRows<HitRow>(
       await tx.execute(sql`
+        with page as (
+          select d.id, coalesce(d.decision_date, d.published_date, d.effective_date) as sort_date, d.first_seen_at
+          from ${libraryDocuments} d join ${librarySources} on ${librarySources.code} = d.source_code
+          where true ${whereSql}
+          order by coalesce(d.decision_date, d.published_date, d.effective_date) desc nulls last, d.first_seen_at desc
+          limit ${limit} offset ${offset}
+        )
         select d.id, d.source_code, d.external_id, d.doc_type, d.title, d.citations, d.court, d.agency,
                coalesce(d.decision_date, d.published_date, d.effective_date, d.edition_date)::text as date,
                d.document_year, d.precedential_status, d.official_url, d.text_kind, d.withdrawn_at, d.superseded_by_id,
                0 as rank, left(coalesce(d.metadata->>'summary', d.text), 300) as snippet, 'text' as matched_by
-        from ${libraryDocuments} d join ${librarySources} on ${librarySources.code} = d.source_code
-        where true ${whereSql}
-        order by coalesce(d.decision_date, d.published_date, d.effective_date) desc nulls last, d.first_seen_at desc
-        limit ${limit} offset ${offset}`)
+        from page join ${libraryDocuments} d on d.id = page.id
+        order by page.sort_date desc nulls last, page.first_seen_at desc`)
     );
-    return { hits: await withSources(tx, rows), total: rows.length + offset, totalCapped: false, citation: null };
+    return { hits: await withSources(tx, rows), total: rows.length + offset, totalCapped: false, citation: null, order: "date" };
   }
 
   const ts = sql`websearch_to_tsquery('english', ${query})`;
@@ -223,18 +245,36 @@ export async function searchLibrary(tx: LibraryDb, params: LibrarySearchParams):
       union
       select document_id from cit
     )`;
-  const rows = resultRows<HitRow>(
+  const rankCap = Math.min(Math.max(params.rankCap ?? RANK_CAP, 1), RANK_CAP);
+  // How many documents match after the filters, up to rankCap + 1: the
+  // total shown, and whether the matches are few enough to rank.
+  const [count] = resultRows<{ n: number | string }>(
+    await tx.execute(sql`
+      ${candidates}
+      select count(*) as n from (
+        select 1 from candidates x
+        join ${libraryDocuments} d on d.id = x.id
+        join ${librarySources} on ${librarySources.code} = d.source_code
+        where true ${whereSql}
+        limit ${rankCap + 1}) y`)
+  );
+  const total = Number(count?.n ?? 0);
+  const order: "rank" | "date" = total > rankCap ? "date" : "rank";
+  const citationBonus = sql`case when d.id in (select document_id from cit) then 10 else 0 end`;
+  const rankSql = order === "rank" ? sql`ts_rank_cd(d.search_vector, ${ts}, 32) + ${citationBonus}` : citationBonus;
+
+  const rows = total === 0 ? [] : resultRows<HitRow>(
     await tx.execute(sql`
       ${candidates},
       matched as (
         select d.id,
-               ts_rank_cd(d.search_vector, ${ts}, 32) + case when d.id in (select document_id from cit) then 10 else 0 end as rank,
+               ${rankSql} as rank,
                case when d.id in (select document_id from cit) then 'citation' else 'text' end as matched_by
         from candidates x
         join ${libraryDocuments} d on d.id = x.id
         join ${librarySources} on ${librarySources.code} = d.source_code
         where true ${whereSql}
-        order by rank desc, d.id
+        order by rank desc, coalesce(d.decision_date, d.published_date, d.effective_date) desc nulls last, d.id
         limit ${limit} offset ${offset}
       )
       select d.id, d.source_code, d.external_id, d.doc_type, d.title, d.citations, d.court, d.agency,
@@ -244,23 +284,8 @@ export async function searchLibrary(tx: LibraryDb, params: LibrarySearchParams):
              ts_headline('english', coalesce(nullif(d.metadata->>'summary', ''), '') || E'\n' || left(d.text, ${HEADLINE_TEXT_CHARS}), ${ts},
                'StartSel="[[", StopSel="]]", MaxFragments=2, MaxWords=30, MinWords=12, FragmentDelimiter=" ... "') as snippet
       from matched m join ${libraryDocuments} d on d.id = m.id
-      order by m.rank desc, d.id`)
+      order by m.rank desc, coalesce(d.decision_date, d.published_date, d.effective_date) desc nulls last, d.id`)
   );
-
-  let total = 0;
-  if (rows.length > 0 || offset > 0) {
-    const [count] = resultRows<{ n: number | string }>(
-      await tx.execute(sql`
-        ${candidates}
-        select count(*) as n from (
-          select 1 from candidates x
-          join ${libraryDocuments} d on d.id = x.id
-          join ${librarySources} on ${librarySources.code} = d.source_code
-          where true ${whereSql}
-          limit ${COUNT_CAP + 1}) y`)
-    );
-    total = Number(count?.n ?? 0);
-  }
 
   if (rows.length === 0 && offset === 0) {
     // No full-text match: titles by trigram similarity (a case name spelled differently).
@@ -276,9 +301,9 @@ export async function searchLibrary(tx: LibraryDb, params: LibrarySearchParams):
         order by similarity(d.title, ${query}) desc, d.id
         limit ${limit}`)
     );
-    return { hits: await withSources(tx, similar), total: similar.length, totalCapped: false, citation };
+    return { hits: await withSources(tx, similar), total: similar.length, totalCapped: false, citation, order: "rank" };
   }
-  return { hits: await withSources(tx, rows), total: Math.min(total, COUNT_CAP), totalCapped: total > COUNT_CAP, citation };
+  return { hits: await withSources(tx, rows), total: Math.min(total, COUNT_CAP), totalCapped: total > COUNT_CAP, citation, order };
 }
 
 async function withSources(tx: LibraryDb, rows: HitRow[]): Promise<LibrarySearchHit[]> {

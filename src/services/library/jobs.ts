@@ -11,6 +11,7 @@ import {
   backfillPausedReason,
   dailyCronFor,
   getLibraryAdapter,
+  isManualSource,
   isSourceDisabled,
   LIBRARY_DAILY_TZ,
   listLibraryAdapters,
@@ -43,7 +44,10 @@ import type { LibrarySourceAdapter } from "./types";
 // Pausing: LIBRARY_BACKFILL=paused (all sources) or
 // LIBRARY_BACKFILL_PAUSED_SOURCES=<code>,<code>; LIBRARY_DISABLED_SOURCES
 // turns sources off entirely. Sources missing an API key are skipped and
-// shown as needing it.
+// shown as needing it. Sources in LIBRARY_MANUAL_SOURCES (by default the
+// thirteen whose sites refuse automated tools) get no daily schedule and no
+// backfill: they are kept up to date by import from the official site
+// (./manual-import.ts).
 
 export const LIBRARY_DAILY_QUEUE = "library-daily";
 export const LIBRARY_BACKFILL_QUEUE = "library-backfill";
@@ -93,7 +97,7 @@ export function stopLibraryJobs(): void {
 
 const transactions: LibraryTransactions = {
   write: (fn) => withServiceContext((tx) => fn(tx)),
-  read: (fn) => withGlobalReadContext((tx) => fn(tx)),
+  read: (fn) => withGlobalReadContext((tx) => fn(tx), { statementTimeoutMs: null }),
 };
 
 function pipelineDeps(): PipelineDeps {
@@ -127,7 +131,7 @@ async function enqueueBackfill(boss: PgBoss, adapter: LibrarySourceAdapter, star
 /** Queues a backfill chunk for every source whose history walk is not complete. */
 async function kickBackfill(boss: PgBoss): Promise<void> {
   for (const adapter of adaptersInBackfillOrder()) {
-    if (backfillPausedReason(adapter.code) || isSourceDisabled(adapter.code) || missingEnv(adapter).length) continue;
+    if (backfillPausedReason(adapter.code) || isSourceDisabled(adapter.code) || missingEnv(adapter).length || isManualSource(adapter.code)) continue;
     const state = await withServiceContext((tx) => loadBackfillState(tx, adapter.code));
     if (state.status === "complete") continue;
     await enqueueBackfill(boss, adapter);
@@ -149,7 +153,12 @@ export async function registerLibraryJobs(boss: PgBoss): Promise<void> {
     await withServiceContext((tx) =>
       syncSources(
         tx,
-        adapters.map((adapter) => ({ adapter, missingEnv: missingEnv(adapter), disabled: isSourceDisabled(adapter.code) }))
+        adapters.map((adapter) => ({
+          adapter,
+          missingEnv: missingEnv(adapter),
+          disabled: isSourceDisabled(adapter.code),
+          manual: isManualSource(adapter.code),
+        }))
       )
     );
   } catch (err) {
@@ -207,12 +216,14 @@ export async function registerLibraryJobs(boss: PgBoss): Promise<void> {
     }
   });
 
-  // One schedule per source, keyed by its code; schedules of sources no longer registered are removed.
-  const codes = new Set(adapters.map((a) => a.code));
+  // One schedule per source, keyed by its code; schedules of sources no longer registered, or now kept up
+  // to date by manual import (LIBRARY_MANUAL_SOURCES), are removed.
+  const scheduled = adapters.filter((a) => !isManualSource(a.code));
+  const codes = new Set(scheduled.map((a) => a.code));
   for (const schedule of await boss.getSchedules(LIBRARY_DAILY_QUEUE)) {
     if (!codes.has(schedule.key)) await boss.unschedule(LIBRARY_DAILY_QUEUE, schedule.key);
   }
-  for (const adapter of adapters) {
+  for (const adapter of scheduled) {
     await boss.schedule(LIBRARY_DAILY_QUEUE, dailyCronFor(adapter.code), { code: adapter.code } satisfies LibraryJobData, {
       tz: LIBRARY_DAILY_TZ,
       key: adapter.code,
@@ -224,7 +235,7 @@ export async function registerLibraryJobs(boss: PgBoss): Promise<void> {
 
   const paused = (process.env.LIBRARY_BACKFILL ?? "on").trim().toLowerCase() === "paused";
   console.log(
-    `[worker] library: ${adapters.length} source(s); daily runs from 01:00 ${LIBRARY_DAILY_TZ} (${dailySlots} at once, one per host); ` +
+    `[worker] library: ${adapters.length} source(s), ${adapters.length - scheduled.length} kept up to date by manual import; daily runs from 01:00 ${LIBRARY_DAILY_TZ} (${dailySlots} at once, one per host); ` +
       `backfill ${paused ? "paused (LIBRARY_BACKFILL=paused)" : `on (${backfillSlots} chunk(s) at once, one per host, kicked hourly)`}; ` +
       `originals ${process.env.LIBRARY_STORE_ORIGINALS === "true" ? "stored in S3" : "not stored"}`
   );

@@ -1,6 +1,6 @@
-import { LibraryLayoutError, type BackfillChunk, type DocumentRef, type FetchDocumentResult, type LibraryAdapterContext, type LibrarySourceAdapter } from "../../types";
+import type { BackfillChunk, DocumentRef, FetchDocumentResult, LibraryAdapterContext, LibrarySourceAdapter } from "../../types";
 import { chunkOf } from "./chunk";
-import { readTravelIndex, readTravelPage, travelDocument, travelRef, uniqueRefs, TRAVEL_HOSTS, type TravelListing } from "./travel";
+import { importedTravelRef, readTravelPage, travelDocument, travelImportPaths, travelIndexRefs, TRAVEL_HOSTS, type TravelIndexSpec, type TravelListing } from "./travel";
 
 // Immigrant visa instructions from travel.state.gov: each consular post's
 // own instructions for immigrant visa applicants (the "Supplements by Post"
@@ -16,7 +16,10 @@ import { readTravelIndex, readTravelPage, travelDocument, travelRef, uniqueRefs,
 //   documents too. The pages carry no date, so a listed page is checked
 //   again (conditional GET) every RECHECK_DAYS days.
 // - Posts' own websites (*.usembassy.gov) are other hosts and not read.
-// - travel.state.gov's bot protection: see ./travel.ts.
+// - travel.state.gov's bot protection: see ./travel.ts. The source is kept
+//   up to date by import from the official site (../../manual-import.ts):
+//   a page saved as HTML, with the index page that links it as the optional
+//   linked file (the post's name as the list gives it, and its post code).
 //
 // US government work: public domain, stored in full.
 
@@ -29,23 +32,30 @@ const PROCESS_PAGE = /^\/content\/travel\/en\/us-visas\/immigrate\/the-immigrant
 const PAGE_SIZE = 100;
 const RECHECK_DAYS = 7;
 
-async function listPages(ctx: LibraryAdapterContext): Promise<DocumentRef[]> {
-  const refs: DocumentRef[] = [];
-  const posts = await readTravelIndex(ctx, POSTS_URL, POST_PAGE);
-  if (posts.links.length < 20) throw new LibraryLayoutError(POSTS_URL, `only ${posts.links.length} post instruction links found`);
-  refs.push(travelRef(posts.url, { kind: "list of posts", listedText: posts.heading ?? "List of posts", listedOn: posts.url, indexHeading: posts.heading }));
-  for (const link of posts.links) {
-    refs.push(travelRef(link.url, { kind: "post instructions", listedText: link.text, listedOn: posts.url, indexHeading: posts.heading }));
-  }
-  for (const [url, pattern, kind] of [
+/** The three index pages, each a document too, and the pages each links in its own part of the site. */
+const INDEXES: readonly TravelIndexSpec[] = [
+  {
+    url: POSTS_URL,
+    pattern: POST_PAGE,
+    minLinks: 20,
+    self: (index) => ({ kind: "list of posts", listedText: index.heading ?? "List of posts", listedOn: index.url, indexHeading: index.heading }),
+    linked: (link, index) => ({ kind: "post instructions", listedText: link.text, listedOn: index.url, indexHeading: index.heading }),
+  },
+  ...([
     [NVC_URL, NVC_PAGE, "National Visa Center"],
     [PROCESS_URL, PROCESS_PAGE, "immigrant visa process"],
-  ] as const) {
-    const index = await readTravelIndex(ctx, url, pattern);
-    refs.push(travelRef(index.url, { kind, listedText: index.heading ?? kind, listedOn: index.url, indexHeading: index.heading }));
-    for (const link of index.links) refs.push(travelRef(link.url, { kind, listedText: link.text, listedOn: index.url, indexHeading: index.heading }));
-  }
-  return uniqueRefs(refs);
+  ] as const).map(
+    ([url, pattern, kind]): TravelIndexSpec => ({
+      url,
+      pattern,
+      self: (index) => ({ kind, listedText: index.heading ?? kind, listedOn: index.url, indexHeading: index.heading }),
+      linked: (link, index) => ({ kind, listedText: link.text, listedOn: index.url, indexHeading: index.heading }),
+    })
+  ),
+];
+
+async function listPages(ctx: LibraryAdapterContext): Promise<DocumentRef[]> {
+  return travelIndexRefs(ctx, INDEXES);
 }
 
 export const dosConsularPostsAdapter: LibrarySourceAdapter = {
@@ -85,5 +95,12 @@ export const dosConsularPostsAdapter: LibrarySourceAdapter = {
         ...(postCode ? { postCode } : {}),
       },
     });
+  },
+
+  manualImportPaths: travelImportPaths(INDEXES, "A post instruction, National Visa Center or immigrant visa process page, saved as HTML,"),
+  manualImportIntervalDays: 100,
+  async parseImported(ctx, input) {
+    const ref = await importedTravelRef(ctx, input, INDEXES);
+    return "skip" in ref ? { kind: "skip", reason: ref.skip } : dosConsularPostsAdapter.fetchDocument(ctx, ref);
   },
 };

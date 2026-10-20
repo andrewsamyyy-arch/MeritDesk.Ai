@@ -17,8 +17,30 @@ export type SourceStatusInput = {
   freshness: Record<string, unknown>;
 };
 
+/**
+ * A source kept up to date by import from the official site (status
+ * "manual", LIBRARY_MANUAL_SOURCES): its expected interval, its last stored
+ * import, and whether it is overdue (no import within the interval: the
+ * source's staleness threshold is the interval, ./store.ts syncSources).
+ * Null for any other source.
+ */
+export function manualImportStatus(source: SourceStatusInput): { intervalDays: number | null; lastImportAt: Date | null; overdue: boolean } | null {
+  if (source.status !== "manual") return null;
+  const days = Number((source.freshness.manualImport as { intervalDays?: unknown } | null | undefined)?.intervalDays);
+  const at = (source.freshness.lastManualImport as { at?: unknown } | undefined)?.at;
+  const lastImportAt = typeof at === "string" && !Number.isNaN(Date.parse(at)) ? new Date(at) : null;
+  return { intervalDays: Number.isFinite(days) && days > 0 ? days : null, lastImportAt, overdue: source.stale };
+}
+
 export function sourceBadge(source: SourceStatusInput): StatusBadge {
   switch (source.status) {
+    case "manual": {
+      const manual = manualImportStatus(source)!;
+      const every = manual.intervalDays ? `about every ${manual.intervalDays} days` : "regularly";
+      const last = manual.lastImportAt ? `last imported ${manual.lastImportAt.toISOString().slice(0, 10)}` : "not imported yet";
+      const detail = `The official site refuses automated tools; staff import it from the official site ${every} (${last}).`;
+      return manual.overdue ? { label: "Manual import overdue", tone: "amber", detail } : { label: "Manual import", tone: "green", detail };
+    }
     case "needs_key":
       return { label: "Needs API key", tone: "amber", detail: source.statusDetail };
     case "disabled":

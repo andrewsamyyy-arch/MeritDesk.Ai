@@ -543,6 +543,8 @@ export const librarySourceStatusEnum = pgEnum("library_source_status", [
   "needs_key",
   // Turned off in the deployment's environment (LIBRARY_DISABLED_SOURCES).
   "disabled",
+  // Kept up to date by import from the official site (LIBRARY_MANUAL_SOURCES; migration 0010): no daily run.
+  "manual",
 ]);
 
 export const libraryPrecedentialStatusEnum = pgEnum("library_precedential_status", [
@@ -555,7 +557,8 @@ export const libraryPrecedentialStatusEnum = pgEnum("library_precedential_status
 /** What library_documents.text holds: the full text, an excerpt (link_only sources), or nothing (no text layer). */
 export const libraryTextKindEnum = pgEnum("library_text_kind", ["full", "excerpt", "none"]);
 
-export const libraryRunKindEnum = pgEnum("library_run_kind", ["daily", "backfill"]);
+/** manual_import (migration 0010): one file a platform operator imported from the official site (/library/import). */
+export const libraryRunKindEnum = pgEnum("library_run_kind", ["daily", "backfill", "manual_import"]);
 
 export const libraryRunStatusEnum = pgEnum("library_run_status", [
   "running",
@@ -591,7 +594,8 @@ export const librarySources = pgTable("library_sources", {
   lastAttemptAt: timestamp("last_attempt_at", { withTimezone: true }),
   lastError: text("last_error"),
   documentCount: integer("document_count").notNull().default(0),
-  // { staleAfterHours, latestDocumentDate, lastDailyRun: { at, status, counts }, backfill: { status, done } }
+  // { staleAfterHours, latestDocumentDate, lastDailyRun: { at, status, counts }, backfill: { status, done },
+  //   manualImport: { intervalDays } | null, lastManualImport: { at, externalId, outcome } }
   freshness: jsonb("freshness").notNull().default(sql`'{}'::jsonb`),
   // When the first successful daily run finished: documents a daily run finds
   // after this feed legal_updates (the first run is the baseline, never news).
@@ -669,6 +673,11 @@ export const libraryDocuments = pgTable("library_documents", {
   firstSeenIdx: index("library_documents_first_seen_idx").on(t.firstSeenAt),
   // The country filter (search.ts): metadata.countryKeys @> '["honduras"]'.
   countryKeysIdx: index("library_documents_country_keys_idx").using("gin", sql`(${t.metadata} -> 'countryKeys') jsonb_path_ops`),
+  // A search with filters and no words (search.ts): the newest documents first.
+  newestIdx: index("library_documents_newest_idx").on(
+    sql`coalesce(${t.decisionDate}, ${t.publishedDate}, ${t.effectiveDate}) desc nulls last`,
+    t.firstSeenAt.desc().nullsFirst()
+  ),
 }));
 
 /** The text and metadata a document had before a change (version n is the row's state while it was version n). */
@@ -711,7 +720,7 @@ export const libraryCitations = pgTable("library_citations", {
   normalizedTrgmIdx: index("library_citations_normalized_trgm_idx").using("gin", t.normalized.op("gin_trgm_ops")),
 }));
 
-/** One daily or backfill run of one source, with its counts and what went wrong. */
+/** One daily or backfill run of one source, or one manual import, with its counts and what went wrong. */
 export const libraryFetchRuns = pgTable("library_fetch_runs", {
   id: uuid("id").primaryKey().defaultRandom(),
   sourceCode: text("source_code").notNull().references(() => librarySources.code, { onDelete: "cascade" }),
@@ -765,6 +774,40 @@ export const libraryHttpCache = pgTable("library_http_cache", {
   checkedAt: timestamp("checked_at", { withTimezone: true }).notNull().defaultNow(),
 }, (t) => ({
   pk: primaryKey({ columns: [t.sourceCode, t.url] }),
+}));
+
+/**
+ * The audit log of imports from the official sites (/library/import,
+ * src/services/library/manual-import.ts, migration 0010). The library is
+ * global, so an import changes what every firm reads; the tenant-scoped
+ * audit_logs cannot hold it. One row per attempt by a platform operator
+ * (LIBRARY_IMPORT_ADMINS), refused ones included. Append-only: RLS lets
+ * every context read it and service context insert, and no context update
+ * or delete it.
+ */
+export const libraryImportLog = pgTable("library_import_log", {
+  id: uuid("id").primaryKey().defaultRandom(),
+  sourceCode: text("source_code").notNull().references(() => librarySources.code, { onDelete: "restrict" }),
+  // The operator's Clerk user id, and the firm they were signed in to (context only: the library is not the firm's).
+  actorUserId: text("actor_user_id").notNull(),
+  actorTenantId: uuid("actor_tenant_id"),
+  // The official address given for the file, and the linked page or file, when one was given.
+  officialUrl: text("official_url").notNull(),
+  linkedUrl: text("linked_url"),
+  fileSha256: text("file_sha256").notNull(),
+  fileBytes: integer("file_bytes").notNull(),
+  fileContentType: text("file_content_type"),
+  linkedFileSha256: text("linked_file_sha256"),
+  // inserted | updated | unchanged (stored), rejected (the address or file was refused), failed (parsing or storing failed).
+  outcome: text("outcome").notNull(),
+  errorMessage: text("error_message"),
+  externalId: text("external_id"),
+  documentId: uuid("document_id").references(() => libraryDocuments.id, { onDelete: "set null" }),
+  documentVersion: integer("document_version"),
+  runId: uuid("run_id").references(() => libraryFetchRuns.id, { onDelete: "set null" }),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+}, (t) => ({
+  sourceCreatedIdx: index("library_import_log_source_created_idx").on(t.sourceCode, t.createdAt),
 }));
 
 // ---------------------------------------------------------------------------

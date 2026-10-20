@@ -3,7 +3,7 @@ import { createLibraryHttp, type ListingCache } from "./http/client";
 import type { LibraryTransactions } from "./db";
 import { feedLegalUpdate } from "./legal-updates";
 import { LibraryDocumentError, prepareDocument, type PreparedDocument } from "./prepare";
-import { backfillPausedReason, getLibraryAdapter, isSourceDisabled, missingEnv } from "./registry";
+import { backfillPausedReason, getLibraryAdapter, isManualSource, isSourceDisabled, missingEnv } from "./registry";
 import {
   closeInterruptedRuns,
   emptyCounts,
@@ -279,8 +279,14 @@ export async function runDaily(code: string, opts: RunOptions, deps: PipelineDep
   if (!adapter) throw new Error(`No library adapter is registered with code "${code}".`);
   const counts = emptyCounts();
   const missing = missingEnv(adapter);
-  if (isSourceDisabled(code) || missing.length) {
-    const message = missing.length ? `Needs ${missing.join(" and ")}; skipped.` : "Turned off (LIBRARY_DISABLED_SOURCES); skipped.";
+  // A manual source's site refuses the collector: a daily run would only record the same HTTP 403 every day.
+  const manual = !opts.adapter && isManualSource(code);
+  if (isSourceDisabled(code) || missing.length || manual) {
+    const message = missing.length
+      ? `Needs ${missing.join(" and ")}; skipped.`
+      : manual
+        ? "Kept up to date by import from the official site (LIBRARY_MANUAL_SOURCES); skipped."
+        : "Turned off (LIBRARY_DISABLED_SOURCES); skipped.";
     deps.log?.(`[library] ${code}: ${message}`);
     return { runId: null, status: "skipped", counts, message, more: false };
   }
@@ -368,8 +374,15 @@ export async function runBackfillChunk(code: string, opts: RunOptions, deps: Pip
   const counts = emptyCounts();
   const paused = backfillPausedReason(code);
   const missing = missingEnv(adapter);
-  if (paused || isSourceDisabled(code) || missing.length) {
-    const message = paused ? `Backfill paused (${paused}).` : missing.length ? `Needs ${missing.join(" and ")}; skipped.` : "Turned off; skipped.";
+  const manual = !opts.adapter && isManualSource(code);
+  if (paused || isSourceDisabled(code) || missing.length || manual) {
+    const message = paused
+      ? `Backfill paused (${paused}).`
+      : missing.length
+        ? `Needs ${missing.join(" and ")}; skipped.`
+        : manual
+          ? "Kept up to date by import from the official site; skipped."
+          : "Turned off; skipped.";
     return { runId: null, status: paused ? "paused" : "skipped", counts, message, more: false };
   }
 

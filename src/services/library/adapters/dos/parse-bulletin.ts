@@ -197,7 +197,8 @@ export type BulletinLink = {
   listedAs: "current" | "upcoming" | "archive";
 };
 
-const BULLETIN_PATH = /\/visa-bulletin\/(\d{4})\/([\w.-]+)\.html$/i;
+/** A bulletin page's path: group 1 its fiscal-year folder, group 2 its page name. */
+export const BULLETIN_PATH = /\/visa-bulletin\/(\d{4})\/([\w.-]+)\.html$/i;
 
 /**
  * The bulletins the Visa Bulletin page links: the current and upcoming

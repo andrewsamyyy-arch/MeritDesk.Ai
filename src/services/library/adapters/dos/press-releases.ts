@@ -30,6 +30,12 @@ import { decodeHtml, isVisaRelevant, parsePressArticle, parseRssFeed, type FeedI
 //   the test machine with HTTP 403 ("Technical Difficulties"); the
 //   collector does not try to get around it, the run fails with that answer
 //   and /library shows the source as failing.
+// - The source is kept up to date by import from the official site
+//   (../../manual-import.ts): a release's page saved as HTML. Its id is the
+//   WordPress post number the page states (the feed's own key), and it is
+//   kept only when its title and opening pass the same visa-and-immigration
+//   test the feed's entries do. The feed's own date line, which only the
+//   feed states, is left out.
 //
 // US government work: public domain, stored in full.
 
@@ -180,5 +186,26 @@ export const dosPressReleasesAdapter: LibrarySourceAdapter = {
         fetch: { response },
       },
     };
+  },
+
+  manualImportPaths: [
+    {
+      // Releases are at /releases/<office>/<year>/<month>/<name>/ (and, before 2025, at /<name>/).
+      path: /^\/(?:releases\/[\w-]+\/\d{4}\/\d{2}\/)?[\w-]+\/?$/,
+      file: "html",
+      role: "document",
+      label: "A press release's page on www.state.gov (https://www.state.gov/releases/...), saved as HTML",
+    },
+  ],
+  manualImportIntervalDays: 35,
+  async parseImported(ctx, input) {
+    const article = parsePressArticle(decodeHtml(input.bytes, null));
+    if (!article) throw new LibraryLayoutError(input.url, "no <article> on the release page");
+    if (!isVisaRelevant(article.title ?? "", htmlToDocumentText(article.bodyHtml))) {
+      return { kind: "skip", reason: "This release is not about visas or immigration (its title and opening do not mention them), so this source does not hold it." };
+    }
+    const url = new URL(input.url);
+    const ref: DocumentRef = { externalId: article.postId ? `post-${article.postId}` : url.pathname, url: input.url, title: article.title ?? undefined };
+    return dosPressReleasesAdapter.fetchDocument(ctx, ref);
   },
 };

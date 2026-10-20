@@ -65,6 +65,8 @@ src/services/library/
   prepare.ts         validates and normalizes what fetchDocument returns
   store.ts           the writes: sources, runs, documents (versions, citations), backfill state
   pipeline.ts        runDaily(), runBackfillChunk()
+  manual-import.ts   import from the official site: checks, the adapter's parseImported, the versioned upsert, the import log
+  import-service.ts  who may import (LIBRARY_IMPORT_ADMINS) and the /library/import page's data (web app only)
   legal-updates.ts   the feed into legal_updates
   search.ts          searchLibrary(), lookupCitation(), readDocument()
   jobs.ts            pg-boss queues and schedules (registerLibraryJobs)
@@ -122,6 +124,10 @@ export interface LibrarySourceAdapter {
   backfill(ctx, cursor: unknown | null): Promise<BackfillChunk>;
   fetchDocument(ctx, ref: DocumentRef): Promise<FetchDocumentResult>;
   legalUpdateItem?(document: LibraryDocumentInput): LibraryLegalUpdateItem | null;
+  // Sources whose sites refuse automated tools (section 2.6); the three go together:
+  manualImportPaths?: readonly ManualImportPath[];
+  manualImportIntervalDays?: number;
+  parseImported?(ctx, input: ManualImportInput): Promise<FetchDocumentResult>;
 }
 ```
 
@@ -283,7 +289,7 @@ recorded (same official URL or cross-source key). The legal-update check at
 | `ctx.note(message)` | a note on the run's record (and in the probe's output): what was skipped and why |
 | `ctx.env(name)` | an environment variable you declared in `requiredEnv` or `optionalEnv`; undefined for any other |
 | `ctx.signal` | aborted at worker shutdown or when the run's time budget is spent; pass it to anything long |
-| `ctx.mode` | `daily`, `backfill` or `probe` |
+| `ctx.mode` | `daily`, `backfill`, `probe`, or `import` (a file a person imported, section 2.6) |
 | `ctx.now` | the run's start |
 
 `response` (`LibraryHttpResponse`) has `url` (after redirects),
@@ -295,6 +301,58 @@ the one you parse (never return an empty listing for a page you could not
 read: that passes for a quiet day). Fetch errors (`OfficialFetchError`) and
 `PdfExtractionError` can be left to propagate; the pipeline records them with
 a safe message.
+
+### 2.6 Import from the official site: `parseImported(ctx, input)`
+
+Some official sites refuse every automated tool (Cloudflare, Akamai, AWS
+WAF). The library never gets around that; instead a platform operator
+opens the page in a browser, saves it, and gives the app the file with its
+official address (`/library/import`, `manual-import.ts`; who may do it:
+README "The library"). A source supports this with three fields:
+
+- `manualImportPaths`: the page and file kinds an import may name, each a
+  path pattern (on `hosts`, default the adapter's), the file the collector
+  reads there (`html` or `pdf`), its role and a label for the form.
+  `document` paths become documents; `linked` paths are pages or files the
+  collector reads with a document (the listing page that states a document's
+  number, title or date; the memorandum a page frames).
+- `manualImportIntervalDays`: about how often the source publishes
+  something to import. For a source in `LIBRARY_MANUAL_SOURCES` it is the
+  staleness threshold, so `/library` shows it overdue past that.
+- `parseImported(ctx, { url, contentType, bytes, linked })`: build the ref
+  fetchDocument would get for that address (its externalId exactly as the
+  listing builds it, and the listing facts the address, the page itself or
+  the linked listing page state) and call your own `fetchDocument` with the
+  ctx you were given. In that ctx (`ctx.mode === "import"`), `ctx.http`
+  serves only the imported file and the linked one, at their addresses (a
+  trailing slash aside), as a 200 with no validators and under the same
+  byte caps as a fetch; any other request fails with a message telling the
+  person which page or file the collector also needs. Return a skip with
+  the reason when the file is not one of the source's documents (a listing
+  that does not link it, a release the source's filter leaves out); never
+  fill a listing fact the import does not have with a guess, leave it out.
+
+Before `parseImported` runs, `manual-import.ts` has checked the address
+(https, on the hosts, a `manualImportPaths` path), the file (HTML or PDF by
+its own bytes, a PDF with its end-of-file marker, an HTML page that ends
+with `</html>`, at most 9 MB) and, for a page, that it is not an Internet
+Archive copy and that neither the browser's "saved from" mark nor the
+page's canonical link names another address. After it, the result goes
+through `prepare.ts` and the store's versioned upsert like a fetched one,
+with `metadata.importedManually = { by, at, fileSha256 }` (and the linked
+file's address and hash). The store leaves `importedManually` out when it
+compares versions, so importing the same page again, or the daily run later
+reading it, is "unchanged". Each import is a `library_fetch_runs` row of
+kind `manual_import`, and each attempt, refused ones included, a
+`library_import_log` row. Imports do not feed the legal updates.
+
+The 13 sources of `docs/LIBRARY_SOURCES.md` section 1 implement it.
+`npm run library:db-check` imports a fixture page through a fixture
+source's parseImported and checks the provenance, the versions, the
+refusals and the append-only log. When the import was built, archived
+official pages (the June 2026 Visa Bulletin and the 2024 China human rights
+report) were imported and compared with what fetchDocument stores from the
+same bytes: the same document, the same priority-date rows.
 
 ## 3. Registry convention
 
@@ -357,7 +415,10 @@ Every request an adapter makes goes through `ctx.http`, which:
 - honors robots.txt for every URL (RFC 9309: the group for our product
   token, else `*`; longest match wins; a robots.txt that answers 5xx or
   cannot be reached blocks the host for 10 minutes; a 4xx allows all,
-  whatever the size of its body), cached a day per host. One exception, in
+  whatever the size of its body), cached a day per host and robots token
+  (the library and the legal-update monitor crawl under different tokens in
+  one worker, so a group naming one of them never decides what the other
+  may fetch; the host is paced at the longest Crawl-delay asked of either). One exception, in
   `fetch.ts` (`ROBOTS_5XX_IS_ABSENT_HOSTS`): api.govinfo.gov, a keyed API
   that answers its robots.txt path with its own HTTP 500 error, is treated
   as having no robots.txt while that path answers 5xx (RFC 9309 2.3.1.4); a
@@ -562,7 +623,7 @@ found by a word of its title and looked up by its first citation, then a
 second daily run that must insert nothing. Run it after changing anything
 in `store.ts`, `search.ts`, `prepare.ts` or the migration.
 
-## 8. Data model (migrations 0007 to 0009)
+## 8. Data model (migrations 0007 to 0011)
 
 All global (no tenant column): every context may read, only service
 context may write (RLS enabled and forced, as for `legal_updates`).
@@ -573,12 +634,16 @@ context may write (RLS enabled and forced, as for `legal_updates`).
 | `library_documents` | document | unique `(source_code, external_id)`; title, citations, court, agency, decision/published/effective/edition dates, stated year, precedential status, official and original URL, original file key, text (full or excerpt), `text_sha256`, `metadata`, `fetch_info`, listing fingerprint, version, first seen, last checked, last changed, withdrawn and superseded fields, and `search_vector` |
 | `library_document_versions` | replaced state | the text and metadata a document had before it changed |
 | `library_citations` | (document, relation, normalized citation) | `self`: the document is this authority (lookup); `cites`: its text cites it (at most 400 per document) |
-| `library_fetch_runs` | run | kind (`daily`, `backfill`), status, counts, notes, failures (capped), cursor before and after |
+| `library_fetch_runs` | run | kind (`daily`, `backfill`, `manual_import`), status, counts, notes, failures (capped), cursor before and after |
 | `library_backfill_state` | source | cursor, status (`pending`, `retrying`, `complete`, `failed`), chunks and documents done, refs to retry |
 | `library_http_cache` | (source, listing URL) | ETag and Last-Modified saved after a complete daily run, for `getListing`; two sources reading one page keep their own |
+| `library_import_log` | import attempt (section 2.6) | source, the operator's Clerk user id and the firm they were signed in to, official and linked addresses, file SHA-256 and size, outcome (`inserted`, `updated`, `unchanged`, `rejected`, `failed`), error, document, version and run. Append-only: every context may read it, service context may insert, and no policy allows UPDATE or DELETE |
 
-Migration 0008 adds the EOIR statistics tables (section 13), and 0009 the
+Migration 0010 adds the manual import: the `manual` source status, the
+`manual_import` run kind and `library_import_log`. Migration 0008 adds the EOIR statistics tables (section 13), and 0009 the
 GIN index behind the country filter (`metadata -> 'countryKeys'`).
+Migration 0011 adds `library_documents_newest_idx`, the order of a search
+with filters and no words (newest first).
 
 Search: `search_vector` is kept by a trigger: title and citations weight A,
 `metadata.summary` B, court and agency C, the first 200,000 characters of
@@ -591,7 +656,15 @@ the country-conditions collectors write and `prepare.ts` derives for any
 other document that states `metadata.country` (TPS, reciprocity, adoption). `searchLibrary` uses `websearch_to_tsquery`,
 ranks with `ts_rank_cd` (a query that states a citation puts that document
 first) and snippets with `ts_headline`; with no word match it falls back to
-title similarity. `lookupCitation` matches the normalized citation exactly,
+title similarity. When more than `RANK_CAP` (5,000) documents match after
+the filters, ranking them would read every match's vector, so they are
+listed newest first instead (a citation match still first) and the result's
+`order` is `date`; the search page and `search_library` say so. Every
+read runs in `withGlobalReadContext` with a transaction-local
+`statement_timeout`: 5 seconds for a search (`LIBRARY_SEARCH_TIMEOUT_MS`),
+10 for the other reads; the worker's jobs and the command-line loaders
+pass none. A cancelled search tells the user (or the model) to narrow it.
+`lookupCitation` matches the normalized citation exactly,
 then the decision whose first page precedes a pin page, then similar
 citations and titles. `readDocument` returns a slice of the text (at most
 60,000 characters).
@@ -621,6 +694,13 @@ citations and titles. `readDocument` returns a slice of the text (at most
   adapter's first host), on top of the per-host pacing of every request.
   Slots: `LIBRARY_DAILY_CONCURRENCY` (2; `fly.worker.toml` sets 4),
   `LIBRARY_BACKFILL_CONCURRENCY` (2; `fly.worker.toml` sets 3).
+- **Manual sources**: `LIBRARY_MANUAL_SOURCES` (unset: the 13 sources
+  whose sites refuse automated tools; `none`: no source) get no daily
+  schedule and no backfill, are synced with status `manual` and a staleness
+  threshold of their `manualImportIntervalDays`, and are kept up to date by
+  import from the official site (section 2.6). Set the same value on the
+  worker and the web app. `LIBRARY_IMPORT_ADMINS` (web app) lists the Clerk
+  user ids of the platform operators who may import.
 - **Pausing**: `LIBRARY_BACKFILL=paused` (all sources),
   `LIBRARY_BACKFILL_PAUSED_SOURCES=<code>,<code>`,
   `LIBRARY_DISABLED_SOURCES=<code>` (no daily run or backfill).
@@ -834,7 +914,7 @@ The same day, `npm run library:db-check -- --live-source <code>:N` stored real d
 
 **CourtListener is a third-party service.** The two CourtListener collectors use Free Law Project's CourtListener API (an index of the federal courts' opinions, with the history before GovInfo). They take an opinion's text from the court's own file when CourtListener links one on the court's site, and otherwise from CourtListener's copy, cited by its courtlistener.com address. The firm decided the app must not depend on a third-party legal research service, so these collectors stay off (`needs_key`) until the firm decides to set `COURTLISTENER_API_TOKEN`; one middle course is to keep only documents whose text comes from the court's own file.
 
-**Sites that refuse the collector's User-Agent.** acf.gov (ORR), www.fna.usda.gov and www.usda.gov (USDA) and downloads.regulations.gov answer the current User-Agent, which says the collector honors robots.txt, with HTTP 403 or an empty challenge; the other-agencies collector found that they let through the conventional crawler form `Mozilla/5.0 (compatible; ImmigrationPracticePlatform-Library/1.0; ...)` without the words robot, bot or crawl. That form is still an honest identification, but changing how the collector identifies itself to get past a site's filter is the firm's decision, so `http/client.ts` is unchanged. The State Department's sites, USCIRF and hud.gov refuse every non-browser client tried.
+**Sites that refuse the collector's User-Agent.** acf.gov (ORR), www.fna.usda.gov and www.usda.gov (USDA) and downloads.regulations.gov answer the current User-Agent, which says the collector honors robots.txt, with HTTP 403 or an empty challenge; the other-agencies collector found that they let through the conventional crawler form `Mozilla/5.0 (compatible; ImmigrationPracticePlatform-Library/1.0; ...)` without the words robot, bot or crawl. That form is still an honest identification, but changing how the collector identifies itself to get past a site's filter is the firm's decision, so `http/client.ts` is unchanged. The State Department's sites, USCIRF and hud.gov refuse every non-browser client tried. The 13 sources of `docs/LIBRARY_SOURCES.md` section 1 are kept up to date by import from the official site instead (section 2.6; `LIBRARY_MANUAL_SOURCES`), so their daily runs no longer fail; USCIRF is not among them and still fails until its site lets the collector through.
 
 ## 13. EOIR court and judge statistics
 

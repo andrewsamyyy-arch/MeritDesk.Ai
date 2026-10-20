@@ -7,8 +7,9 @@ import type { LibrarySourceAdapter } from "./types";
 // off its host list, a link_only source without its reason) is left out,
 // with a message naming it: the worker logs it at startup and never runs
 // that source, the probe prints it and exits non-zero, and every other
-// collector (and the rest of the worker) keeps running. Worker and probe
-// only: the web app reads library_sources.
+// collector (and the rest of the worker) keeps running. The web app reads
+// library_sources for display; it loads the adapters only to import a file
+// by hand (./import-service.ts), which runs the adapter's own parser.
 
 const CODE = /^[a-z][a-z0-9_]{2,62}$/;
 
@@ -33,6 +34,13 @@ function problemsOf(a: LibrarySourceAdapter, seen: Set<string>): string[] {
   }
   if (a.license !== "public_domain" && a.license !== "link_only") problems.push("license is public_domain or link_only");
   if (a.license === "link_only" && !a.licenseNote?.trim()) problems.push("a link_only source needs licenseNote (why the text is not stored)");
+  const importFields = [a.parseImported, a.manualImportPaths, a.manualImportIntervalDays].filter((f) => f !== undefined).length;
+  if (importFields > 0) {
+    if (importFields < 3) problems.push("parseImported, manualImportPaths and manualImportIntervalDays go together");
+    if (!a.manualImportPaths?.some((p) => p.role === "document")) problems.push("manualImportPaths names no document path");
+    if (a.manualImportPaths?.some((p) => p.hosts?.some((h) => !a.hosts?.includes(h)))) problems.push("a manualImportPaths entry names a host off the adapter's hosts");
+    if (!Number.isInteger(a.manualImportIntervalDays) || (a.manualImportIntervalDays ?? 0) < 1) problems.push("manualImportIntervalDays is a whole number of days");
+  }
   return problems;
 }
 
@@ -86,6 +94,49 @@ function envList(name: string): Set<string> {
       .map((s) => s.trim())
       .filter(Boolean)
   );
+}
+
+/**
+ * The sources whose sites refused every automated request when they were
+ * last tested (docs/LIBRARY_SOURCES.md section 1): the State Department's
+ * sites, acf.gov, the USDA nutrition site and unhcr.org. They are kept up to
+ * date by hand (Import from official site, /library/import) unless
+ * LIBRARY_MANUAL_SOURCES says otherwise.
+ */
+export const DEFAULT_MANUAL_SOURCES: readonly string[] = [
+  "dos_human_rights_reports",
+  "dos_religious_freedom_reports",
+  "dos_trafficking_reports",
+  "dos_visa_bulletin",
+  "dos_consular_post_nvc",
+  "dos_reciprocity_civil_documents",
+  "dos_intercountry_adoption",
+  "dos_press_releases_visas",
+  "orr_uac_policy_guide",
+  "orr_urm_policy_guide",
+  "orr_refugee_policy_letters",
+  "usda_fns_noncitizen_eligibility",
+  "unhcr_rsd_handbook",
+];
+
+/**
+ * LIBRARY_MANUAL_SOURCES: sources kept up to date by manual import, whose
+ * daily run and backfill are skipped (they would fail every day with the
+ * site's HTTP 403) and which /library shows as "Manual import". Unset or
+ * blank: DEFAULT_MANUAL_SOURCES; "none": no source; otherwise the codes
+ * listed (a site that starts letting the collector through is taken off the
+ * list to make its source automatic again).
+ */
+export function isManualSource(code: string): boolean {
+  const raw = (process.env.LIBRARY_MANUAL_SOURCES ?? "").trim();
+  if (!raw) return DEFAULT_MANUAL_SOURCES.includes(code);
+  if (raw.toLowerCase() === "none") return false;
+  return envList("LIBRARY_MANUAL_SOURCES").has(code);
+}
+
+/** The adapters a person can import by hand (they define parseImported), in registry order. */
+export function importableAdapters(): readonly LibrarySourceAdapter[] {
+  return VALID.filter((a) => a.parseImported);
 }
 
 /** LIBRARY_DISABLED_SOURCES: sources neither run daily nor backfilled in this deployment. */

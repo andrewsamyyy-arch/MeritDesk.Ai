@@ -108,8 +108,23 @@ export function entriesUnder(release: ReleaseDirectory, folder: string): Map<str
   return out;
 }
 
+/**
+ * The most one small entry (a lookup table, the readme, the schema files)
+ * may hold once inflated. DEFLATE can grow a few MB of input to gigabytes, so
+ * the size the archive states is checked first and inflating stops at it.
+ */
+export const SMALL_ENTRY_MAX_BYTES = 64 * 1024 * 1024;
+
 function inflateWhole(entry: ZipEntry, data: Buffer): Buffer {
-  const out = entry.method === 0 ? data : entry.method === 8 ? zlib.inflateRawSync(data) : null;
+  if (entry.size > SMALL_ENTRY_MAX_BYTES) {
+    throw new ReleaseReadError(`${entry.name}: the archive says it holds ${entry.size} bytes, more than the ${SMALL_ENTRY_MAX_BYTES} this reader inflates in memory.`);
+  }
+  let out: Buffer | null;
+  try {
+    out = entry.method === 0 ? data : entry.method === 8 ? zlib.inflateRawSync(data, { maxOutputLength: Math.max(1, entry.size) }) : null;
+  } catch (err) {
+    throw new ReleaseReadError(`${entry.name}: could not be inflated within the ${entry.size} bytes the archive states (${err instanceof Error ? err.message : String(err)}).`);
+  }
   if (!out) throw new ZipFormatError(`${entry.name} uses compression method ${entry.method}`);
   if (out.length !== entry.size) throw new ReleaseReadError(`${entry.name}: ${out.length} bytes after inflating, the archive says ${entry.size}.`);
   if (zlib.crc32(out) >>> 0 !== entry.crc32 >>> 0) throw new ReleaseReadError(`${entry.name}: CRC-32 does not match the archive's.`);

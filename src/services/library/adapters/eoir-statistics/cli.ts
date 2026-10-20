@@ -18,7 +18,7 @@ async function main() {
   process.once("SIGINT", () => controller.abort(new Error("interrupted")));
   const transactions: LibraryTransactions = {
     write: (fn) => withServiceContext((tx) => fn(tx)),
-    read: (fn) => withGlobalReadContext((tx) => fn(tx)),
+    read: (fn) => withGlobalReadContext((tx) => fn(tx), { statementTimeoutMs: null }),
   };
   const outcome = await loadEoirStatistics({ transactions, signal: controller.signal, log: (line) => console.log(line), force: process.argv.includes("--force") });
   console.log(JSON.stringify(outcome));

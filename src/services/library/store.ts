@@ -6,6 +6,7 @@ import {
   libraryDocumentVersions,
   libraryFetchRuns,
   libraryHttpCache,
+  libraryImportLog,
   librarySources,
 } from "@/db/schema";
 import type { LibraryDb } from "./db";
@@ -18,7 +19,7 @@ import type { KnownFetch, LibraryHttpResponse, LibrarySourceAdapter } from "./ty
 // write these tables; the PGlite check opens its own). Global data only:
 // nothing here reads or writes a tenant table.
 
-export type RunKind = "daily" | "backfill";
+export type RunKind = "daily" | "backfill" | "manual_import";
 export type RunStatus = "running" | "completed" | "partial" | "failed" | "skipped" | "interrupted";
 
 export type RunCounts = {
@@ -45,23 +46,36 @@ export type RunFailure = { externalId: string; url: string; error: string };
 // Sources
 // ---------------------------------------------------------------------------
 
+/** The statuses syncSources sets from the deployment's settings; a source no longer in one goes back to pending. */
+const SETTING_STATUSES = sql`('needs_key', 'disabled', 'manual')`;
+
 /**
  * Upserts one library_sources row per registered adapter (display text,
  * license) and its standing in this deployment: needs_key when an API key is
- * missing, disabled when LIBRARY_DISABLED_SOURCES names it, otherwise back
- * to pending if it was either. Counts, dates and errors are left alone.
+ * missing, disabled when LIBRARY_DISABLED_SOURCES names it, manual when
+ * LIBRARY_MANUAL_SOURCES does (its staleness threshold is then its
+ * manualImportIntervalDays, so a source not imported within that reads as
+ * stale everywhere and overdue on /library), otherwise back to pending if it
+ * was one of these. Counts, dates and errors are left alone.
  */
 export async function syncSources(
   tx: LibraryDb,
-  adapters: readonly { adapter: LibrarySourceAdapter; missingEnv: string[]; disabled: boolean }[]
+  adapters: readonly { adapter: LibrarySourceAdapter; missingEnv: string[]; disabled: boolean; manual?: boolean }[]
 ): Promise<void> {
-  for (const { adapter, missingEnv, disabled } of adapters) {
-    const status = disabled ? "disabled" : missingEnv.length ? "needs_key" : null;
+  for (const { adapter, missingEnv, disabled, manual } of adapters) {
+    const manualDays = manual && adapter.manualImportIntervalDays ? adapter.manualImportIntervalDays : null;
+    const status = disabled ? "disabled" : missingEnv.length ? "needs_key" : manualDays ? "manual" : null;
     const detail = disabled
       ? "Turned off in this deployment (LIBRARY_DISABLED_SOURCES)."
       : missingEnv.length
         ? `Needs ${missingEnv.join(" and ")} to run; set it in the worker's environment.`
-        : null;
+        : manualDays
+          ? `The official site refuses automated tools, so this source is kept up to date by import from the official site, about every ${manualDays} days; its daily run is skipped (LIBRARY_MANUAL_SOURCES).`
+          : null;
+    const freshness = {
+      staleAfterHours: manualDays ? manualDays * 24 : (adapter.staleAfterHours ?? 48),
+      manualImport: manualDays ? { intervalDays: manualDays } : null,
+    };
     const display = {
       groupCode: adapter.group,
       name: adapter.name,
@@ -75,18 +89,18 @@ export async function syncSources(
     };
     await tx
       .insert(librarySources)
-      .values({ code: adapter.code, ...display, status: status ?? "pending", statusDetail: detail, freshness: { staleAfterHours: adapter.staleAfterHours ?? 48 } })
+      .values({ code: adapter.code, ...display, status: status ?? "pending", statusDetail: detail, freshness })
       .onConflictDoUpdate({
         target: librarySources.code,
         set: {
           ...display,
           status: status
             ? status
-            : sql`case when ${librarySources.status} in ('needs_key', 'disabled') then 'pending'::library_source_status else ${librarySources.status} end`,
+            : sql`case when ${librarySources.status} in ${SETTING_STATUSES} then 'pending'::library_source_status else ${librarySources.status} end`,
           statusDetail: status
             ? detail
-            : sql`case when ${librarySources.status} in ('needs_key', 'disabled') then null else ${librarySources.statusDetail} end`,
-          freshness: sql`${librarySources.freshness} || ${JSON.stringify({ staleAfterHours: adapter.staleAfterHours ?? 48 })}::jsonb`,
+            : sql`case when ${librarySources.status} in ${SETTING_STATUSES} then null else ${librarySources.statusDetail} end`,
+          freshness: sql`${librarySources.freshness} || ${JSON.stringify(freshness)}::jsonb`,
         },
       });
   }
@@ -307,6 +321,21 @@ function stableJson(value: unknown): string {
   return JSON.stringify(value);
 }
 
+/**
+ * Metadata that records how the stored copy was obtained, not what the
+ * source states (metadata.importedManually: who imported the file, when, its
+ * hash). It is left out of the comparison below, so importing the same page
+ * again, or the automatic run later reading the same page, is not a change.
+ */
+const PROVENANCE_KEYS = ["importedManually"] as const;
+
+function withoutProvenance(metadata: unknown): unknown {
+  if (!metadata || typeof metadata !== "object" || Array.isArray(metadata)) return metadata;
+  const copy = { ...(metadata as Record<string, unknown>) };
+  for (const key of PROVENANCE_KEYS) delete copy[key];
+  return copy;
+}
+
 export type UpsertOutcome = { outcome: "inserted" | "updated" | "unchanged"; documentId: string; version: number };
 
 /**
@@ -419,7 +448,7 @@ export async function upsertDocument(
     officialUrl: existing.officialUrl,
     textKind: existing.textKind,
     textSha256: existing.textSha256,
-    metadata: existing.metadata,
+    metadata: withoutProvenance(existing.metadata),
     withdrawn: Boolean(existing.withdrawnAt),
   });
   const after = stableJson({
@@ -433,14 +462,17 @@ export async function upsertDocument(
     officialUrl: doc.officialUrl,
     textKind: doc.textKind,
     textSha256: doc.textSha256,
-    metadata: doc.metadata,
+    metadata: withoutProvenance(doc.metadata),
     withdrawn: Boolean(doc.withdrawn),
   });
 
   if (before === after) {
+    // An identical import still records who imported it last, and when.
+    const provenance = Object.fromEntries(PROVENANCE_KEYS.filter((k) => doc.metadata[k] !== undefined).map((k) => [k, doc.metadata[k]]));
     await tx
       .update(libraryDocuments)
       .set({
+        ...(Object.keys(provenance).length ? { metadata: sql`${libraryDocuments.metadata} || ${JSON.stringify(provenance)}::jsonb` } : {}),
         lastCheckedAt: now,
         fetchInfo: doc.fetchInfo,
         listingFingerprint: doc.listingFingerprint,
@@ -608,4 +640,51 @@ export async function saveHttpCache(tx: LibraryDb, code: string, entries: Map<st
       .values({ url: redactUrl(url), ...values })
       .onConflictDoUpdate({ target: [libraryHttpCache.sourceCode, libraryHttpCache.url], set: values });
   }
+}
+
+// ---------------------------------------------------------------------------
+// Manual imports (./manual-import.ts)
+// ---------------------------------------------------------------------------
+
+/**
+ * Records a stored import on its source: the document count, the latest
+ * document date and freshness.lastManualImport (what /library shows as the
+ * last import). For a manual source (LIBRARY_MANUAL_SOURCES) a stored import
+ * is its successful update: last_success_at moves, so staleness (and the
+ * overdue badge) counts from it. An automatic source's standing is left to
+ * its daily runs.
+ */
+export async function updateSourceAfterImport(
+  tx: LibraryDb,
+  params: { code: string; at: Date; manual: boolean; externalId: string; outcome: UpsertOutcome["outcome"] }
+): Promise<void> {
+  const [{ n }] = await tx
+    .select({ n: sql<number>`count(*)::int` })
+    .from(libraryDocuments)
+    .where(and(eq(libraryDocuments.sourceCode, params.code), isNull(libraryDocuments.withdrawnAt)));
+  const [{ latest }] = await tx
+    .select({ latest: sql<string | null>`max(coalesce(${libraryDocuments.decisionDate}, ${libraryDocuments.publishedDate}, ${libraryDocuments.effectiveDate}))::text` })
+    .from(libraryDocuments)
+    .where(eq(libraryDocuments.sourceCode, params.code));
+  const freshness = {
+    latestDocumentDate: latest,
+    lastManualImport: { at: params.at.toISOString(), externalId: params.externalId, outcome: params.outcome },
+  };
+  await tx
+    .update(librarySources)
+    .set({
+      documentCount: n,
+      lastAttemptAt: params.at,
+      updatedAt: new Date(),
+      freshness: sql`${librarySources.freshness} || ${JSON.stringify(freshness)}::jsonb`,
+      ...(params.manual ? { lastSuccessAt: params.at, lastError: null } : {}),
+    })
+    .where(eq(librarySources.code, params.code));
+}
+
+export type ImportLogEntry = typeof libraryImportLog.$inferInsert;
+
+/** One row of the import audit log (append-only: RLS allows inserts in service context and nothing else). */
+export async function insertImportLog(tx: LibraryDb, entry: ImportLogEntry): Promise<void> {
+  await tx.insert(libraryImportLog).values({ ...entry, errorMessage: entry.errorMessage?.slice(0, 1000) ?? null });
 }

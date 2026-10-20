@@ -1,18 +1,22 @@
 import Link from "next/link";
 import { getCurrentTenant } from "@/lib/tenant";
 import { LIBRARY_GROUPS, LIBRARY_SECTIONS, type LibraryGroup } from "@/services/library/groups";
+import { isLibraryImportAdmin } from "@/services/library/import-service";
 import { loadLibrarySources } from "@/services/library/service";
-import { backfillInProgress, groupBadge, sourceBadge } from "@/services/library/status";
+import { backfillInProgress, groupBadge, manualImportStatus, sourceBadge } from "@/services/library/status";
 import type { LibrarySourceStatusRow } from "@/services/library/search";
 import { formatUtc, muted, OfficialLink, StatusBadgeView, ToneBadge } from "./ui";
 
 // The library's groups, in the order and words of the catalog the firm
 // chose its sources from (src/services/library/groups.ts), with the app's
 // own counts, update dates, statuses and official links (library_sources,
-// written by the worker). Read-only for every role.
+// written by the worker). Read-only for every role; the platform's
+// operators (LIBRARY_IMPORT_ADMINS) also get the link to import the sources
+// whose sites refuse automated tools (/library/import).
 
 export default async function LibraryPage() {
-  await getCurrentTenant();
+  const { userId } = await getCurrentTenant();
+  const canImport = isLibraryImportAdmin(userId);
   let sources: LibrarySourceStatusRow[] = [];
   let loadError: string | null = null;
   try {
@@ -49,6 +53,14 @@ export default async function LibraryPage() {
             Search
           </button>
         </form>
+        {canImport && (
+          <p className="text-sm">
+            <Link href="/library/import" className="underline">
+              Import from official site
+            </Link>{" "}
+            <span className={muted}>(for the sources whose websites refuse automated tools)</span>
+          </p>
+        )}
         {loadError && <p className="text-sm text-red-700 dark:text-red-300">{loadError}</p>}
       </div>
 
@@ -123,19 +135,42 @@ function GroupCard({ group, sources }: { group: LibraryGroup; sources: LibrarySo
 
 function SourceRow({ source }: { source: LibrarySourceStatusRow }) {
   const badge = sourceBadge(source);
+  const manual = manualImportStatus(source);
   return (
     <li className="flex flex-col gap-0.5">
       <div className="flex flex-wrap items-center gap-2">
         <span className="font-medium">{source.name}</span>
-        <StatusBadgeView badge={badge} />
+        {manual ? (
+          <>
+            <ToneBadge label="Manual import" tone="gray" title={badge.detail} />
+            {manual.overdue && (
+              <ToneBadge
+                label={manual.lastImportAt ? "Overdue" : "Not imported yet"}
+                tone="amber"
+                title={manual.intervalDays ? `No import in the last ${manual.intervalDays} days.` : null}
+              />
+            )}
+          </>
+        ) : (
+          <StatusBadgeView badge={badge} />
+        )}
         {source.license === "link_only" && <ToneBadge label="Excerpts and links only" tone="gray" title={source.licenseNote} />}
       </div>
       <p className={`text-xs ${muted}`}>{source.description}</p>
       <p className={`text-xs ${muted}`}>
-        Collected: {source.coverage}. Refreshed: {source.cadence}. {source.documentCount.toLocaleString("en-US")} documents; last
-        successful update {formatUtc(source.lastSuccessAt)}.
+        Collected: {source.coverage}.{" "}
+        {manual ? (
+          <>
+            Refreshed: by import from the official site, about every {manual.intervalDays ?? "few"} days (the site refuses automated tools).{" "}
+            {source.documentCount.toLocaleString("en-US")} documents; last import {formatUtc(manual.lastImportAt)}.
+          </>
+        ) : (
+          <>
+            Refreshed: {source.cadence}. {source.documentCount.toLocaleString("en-US")} documents; last successful update {formatUtc(source.lastSuccessAt)}.
+          </>
+        )}
       </p>
-      {badge.detail && badge.tone !== "green" && <p className="text-xs text-amber-800 dark:text-amber-200">{badge.detail}</p>}
+      {!manual && badge.detail && badge.tone !== "green" && <p className="text-xs text-amber-800 dark:text-amber-200">{badge.detail}</p>}
       {source.license === "link_only" && source.licenseNote && <p className={`text-xs ${muted}`}>{source.licenseNote}</p>}
       <p className="text-xs">
         Official site: <OfficialLink url={source.officialUrl} />

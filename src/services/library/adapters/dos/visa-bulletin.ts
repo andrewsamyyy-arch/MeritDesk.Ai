@@ -1,6 +1,6 @@
 import { parseStatedDate } from "@/services/monitoring/parse/dates";
 import { htmlToDocumentText } from "../../extract/html";
-import { sha256Hex } from "../../text";
+import { sameAddress, sha256Hex } from "../../text";
 import {
   LibraryLayoutError,
   type BackfillChunk,
@@ -10,8 +10,8 @@ import {
   type LibrarySourceAdapter,
 } from "../../types";
 import { chunkOf } from "./chunk";
-import { chartRows, parseBulletin, parseBulletinIndex, type BulletinLink } from "./parse-bulletin";
-import { decodeHtml } from "./parse";
+import { BULLETIN_PATH, chartRows, parseBulletin, parseBulletinIndex, type BulletinLink } from "./parse-bulletin";
+import { decodeHtml, statedMonth } from "./parse";
 import { CONSULAR_AFFAIRS, TRAVEL_HOSTS } from "./travel";
 
 // The Visa Bulletin, as the State Department publishes it on
@@ -34,15 +34,24 @@ import { CONSULAR_AFFAIRS, TRAVEL_HOSTS } from "./travel";
 //   chunk.
 // - The chart USCIS designates for adjustment of status each month is a
 //   separate source (./uscis-filing-charts.ts).
-// - travel.state.gov's bot protection: see ./travel.ts.
+// - travel.state.gov's bot protection: see ./travel.ts. The source is kept
+//   up to date by import from the official site (../../manual-import.ts):
+//   a bulletin's page saved as HTML gives the same document and chart rows
+//   as the daily run. With the Visa Bulletin page itself as the linked file,
+//   the ref is the one the daily run builds from it (its title and whether
+//   the page lists the bulletin as current, upcoming or in the archive);
+//   without it those listing facts are left out.
 //
 // US government work: public domain, stored in full.
 
 const INDEX_URL = "https://travel.state.gov/content/travel/en/legal/visa-law0/visa-bulletin.html";
+/** A bulletin's page, as the Visa Bulletin page links them (BULLETIN_PATH, anchored). */
+const BULLETIN_PATH_IMPORT = /^\/content\/travel\/en\/legal\/visa-law0\/visa-bulletin\/\d{4}\/[\w.-]+\.html$/i;
 const PAGE_SIZE = 60;
 const DAILY_FISCAL_YEARS = 2;
 
-type Listing = { title: string; folder: string; slug: string; listedAs: BulletinLink["listedAs"]; indexUrl: string };
+/** What a ref carries from the Visa Bulletin page; listedAs is null for a bulletin imported without that page. */
+type Listing = { title: string; folder: string; slug: string; listedAs: BulletinLink["listedAs"] | null; indexUrl: string };
 
 async function readIndex(ctx: LibraryAdapterContext): Promise<DocumentRef[]> {
   const { text, response } = await ctx.http.getText(INDEX_URL, { expect: "html" });
@@ -102,7 +111,7 @@ export const dosVisaBulletinAdapter: LibrarySourceAdapter = {
     const text = htmlToDocumentText(bulletin.bodyHtml);
     const rows = chartRows(bulletin.charts);
     if (!rows.length) ctx.note(`${ref.externalId}: no priority-date chart was recognized; its text was stored without chart rows.`);
-    const title = bulletin.title ?? listing?.title ?? ref.externalId;
+    const title = bulletin.title ?? (listing?.title || ref.externalId);
     return {
       kind: "document",
       document: {
@@ -137,6 +146,43 @@ export const dosVisaBulletinAdapter: LibrarySourceAdapter = {
         fetch: { response },
       },
     };
+  },
+
+  manualImportPaths: [
+    {
+      path: BULLETIN_PATH_IMPORT,
+      file: "html",
+      role: "document",
+      label: "A monthly bulletin's page (https://travel.state.gov/content/travel/en/legal/visa-law0/visa-bulletin/<fiscal year>/visa-bulletin-for-<month>-<year>.html), saved as HTML",
+    },
+    {
+      path: /^\/content\/travel\/en\/legal\/visa-law0\/visa-bulletin\.html$/,
+      file: "html",
+      role: "linked",
+      label: "Optional: the Visa Bulletin page itself (the bulletin's listed title and whether it is the current or upcoming one)",
+    },
+  ],
+  manualImportIntervalDays: 35,
+  async parseImported(ctx, input) {
+    let ref: DocumentRef | undefined;
+    if (input.linked) {
+      if (!sameAddress(input.linked.url, INDEX_URL)) return { kind: "skip", reason: `The linked page must be the Visa Bulletin page, ${INDEX_URL}.` };
+      ref = (await readIndex(ctx)).find((r) => sameAddress(r.url, input.url));
+      if (!ref) return { kind: "skip", reason: `The Visa Bulletin page given does not link ${input.url}, so the collector would not collect it.` };
+    } else {
+      const path = BULLETIN_PATH.exec(new URL(input.url).pathname);
+      if (!path) return { kind: "skip", reason: `${input.url} is not a bulletin's page.` };
+      const listing: Listing = { title: "", folder: path[1], slug: path[2], listedAs: null, indexUrl: INDEX_URL };
+      ref = { externalId: `${listing.folder}/${listing.slug}`, url: input.url, listing };
+    }
+    const result = await dosVisaBulletinAdapter.fetchDocument(ctx, { ...ref, url: input.url });
+    // The page has no canonical link to check its address against; the month its address names must be its own.
+    const named = statedMonth((BULLETIN_PATH.exec(new URL(input.url).pathname)?.[2] ?? "").replace(/-/g, " "));
+    const own = result.kind === "document" ? result.document.metadata?.bulletinMonthLabel : null;
+    if (named && typeof own === "string" && named.label !== own) {
+      return { kind: "skip", reason: `The file is the bulletin for ${own}, but the address names ${named.label}. Give the address the bulletin was saved from.` };
+    }
+    return result;
   },
 
   legalUpdateItem(document) {

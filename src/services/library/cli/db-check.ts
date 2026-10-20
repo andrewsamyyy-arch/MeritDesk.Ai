@@ -12,6 +12,7 @@ import { extractCitations } from "../citations";
 import { resultRows, type LibraryDb, type LibraryTransactions } from "../db";
 import { runBackfillChunk, runDaily, type PipelineDeps } from "../pipeline";
 import { prepareDocument } from "../prepare";
+import { runManualImport } from "../manual-import";
 import { getLibraryAdapter, missingEnv } from "../registry";
 import { listSources, lookupCitation, readDocument, searchLibrary } from "../search";
 import { loadHttpCache, saveHttpCache, syncSources } from "../store";
@@ -176,6 +177,42 @@ const countryAdapter: LibrarySourceAdapter = {
   },
 };
 
+/**
+ * A third fixture source that can be imported by hand (../manual-import.ts):
+ * a saved page at https://fixture.invalid/doc/<name>.html, read by its own
+ * fetchDocument through the import's ctx.http.
+ */
+const importFixtureAdapter: LibrarySourceAdapter = {
+  ...fixtureAdapter,
+  code: "dbcheck_import",
+  group: "other-agency-guidance",
+  name: "DB check import fixture",
+  legalUpdateItem: undefined,
+  manualImportPaths: [{ path: /^\/doc\/[\w-]+\.html$/, file: "html", role: "document", label: "A fixture page" }],
+  manualImportIntervalDays: 35,
+  async fetchDocument(ctx, ref) {
+    const { text, response } = await ctx.http.getText(ref.url, { expect: "html" });
+    const title = /<h1>([^<]+)<\/h1>/.exec(text)?.[1] ?? ref.externalId;
+    const body = /<main>([\s\S]*)<\/main>/.exec(text)?.[1] ?? "";
+    return {
+      kind: "document",
+      document: {
+        externalId: ref.externalId,
+        docType: "notice",
+        title,
+        citations: [],
+        precedentialStatus: "not_applicable",
+        officialUrl: response.url,
+        text: body.replace(/<[^>]+>/g, " "),
+        fetch: { response },
+      },
+    };
+  },
+  async parseImported(ctx, input) {
+    return importFixtureAdapter.fetchDocument(ctx, { externalId: new URL(input.url).pathname, url: input.url });
+  },
+};
+
 // ---------------------------------------------------------------------------
 
 async function main() {
@@ -225,7 +262,7 @@ async function main() {
     const rows = resultRows<{ relname: string; relrowsecurity: boolean; relforcerowsecurity: boolean }>(
       await db.execute(sql`select relname, relrowsecurity, relforcerowsecurity from pg_class where relname like 'library_%' and relkind = 'r' order by relname`)
     );
-    assert.equal(rows.length, 7, `expected 7 library tables, found ${rows.map((r) => r.relname).join(", ")}`);
+    assert.equal(rows.length, 8, `expected 8 library tables, found ${rows.map((r) => r.relname).join(", ")}`);
     for (const r of rows) assert.ok(r.relrowsecurity && r.relforcerowsecurity, `${r.relname} is not forced`);
   });
 
@@ -322,6 +359,38 @@ async function main() {
     assert.equal(byCitation.hits[0]?.matchedBy, "citation");
     const fuzzy = await tx.read((t) => searchLibrary(t, { query: "Matter of FIXTURE-GAMA" }));
     assert.equal(fuzzy.hits[0]?.title, "Matter of FIXTURE-GAMMA");
+  });
+
+  await check("search: more matches than the rank cap are listed newest first; no words lists the newest first", async () => {
+    const ranked = await tx.read((t) => searchLibrary(t, { query: "removal" }));
+    assert.equal(ranked.order, "rank");
+    assert.ok(ranked.hits.length >= 2, "the fixtures have several documents about removal");
+    const capped = await tx.read((t) => searchLibrary(t, { query: "removal", rankCap: 1 }));
+    assert.equal(capped.order, "date");
+    assert.deepEqual(new Set(capped.hits.map((h) => h.id)), new Set(ranked.hits.map((h) => h.id)), "the same documents, in another order");
+    const dates = capped.hits.map((h) => h.date).filter((d): d is string => d !== null);
+    assert.deepEqual(dates, [...dates].sort().reverse(), "newest first");
+    const byCitation = await tx.read((t) => searchLibrary(t, { query: "99 I&N Dec. 10", rankCap: 1 }));
+    if (byCitation.order === "date") assert.equal(byCitation.hits[0]?.matchedBy, "citation", "a citation match still comes first");
+    const newest = await tx.read((t) => searchLibrary(t, { query: "", sources: ["dbcheck_fixture"] }));
+    assert.equal(newest.order, "date");
+    const newestDates = newest.hits.map((h) => h.date).filter((d): d is string => d !== null);
+    assert.ok(newestDates.length >= 2);
+    assert.deepEqual(newestDates, [...newestDates].sort().reverse(), "newest first");
+    const indexed = resultRows<{ n: number | string }>(
+      await db.execute(sql`select count(*) as n from pg_indexes where indexname = 'library_documents_newest_idx'`)
+    );
+    assert.equal(Number(indexed[0]?.n), 1);
+  });
+
+  await check("global reads: statement_timeout is set for the transaction only, also in a READ ONLY one", async () => {
+    const inside = await tx.read(async (t) => {
+      await t.execute(sql`select set_config('statement_timeout', ${String(5000)}, true)`);
+      return resultRows<{ v: string }>(await t.execute(sql`select current_setting('statement_timeout') as v`))[0]?.v;
+    });
+    assert.equal(inside, "5s");
+    const after = resultRows<{ v: string }>(await db.execute(sql`select current_setting('statement_timeout') as v`))[0]?.v;
+    assert.equal(after, "0");
   });
 
   await check("citation lookup: exact, pin page, cited-by count, similar", async () => {
@@ -454,6 +523,70 @@ async function main() {
     assert.deepEqual(ina.map((c) => c.normalized), ["INA 240A", "8 U.S.C. 1229b"]);
     const aao = extractCitations("See Jul292010_04F1101 and JAN122005_126G1103.");
     assert.deepEqual(aao.map((c) => c.normalized), ["AAO JUL292010_04F1101", "AAO JAN122005_126G1103"]);
+  });
+
+  const importDeps = { ...deps, adapter: importFixtureAdapter };
+  const page = (title: string, body: string) => Buffer.from(`<!doctype html><html><head><title>${title}</title></head><body><main><h1>${title}</h1><p>${body}</p></main></body></html>`);
+  const IMPORT_URL = "https://fixture.invalid/doc/fixture-notice-1.html";
+
+  await check("manual import: a saved page goes through the source's own parser and the versioned upsert; the run and the audit log record it", async () => {
+    const result = await runManualImport({ code: importFixtureAdapter.code, url: IMPORT_URL, bytes: page("Fixture notice 1", "A notice about visas."), importedBy: "user_dbcheck", tenantId: null }, importDeps);
+    assert.ok(result.ok && result.outcome === "inserted", JSON.stringify(result));
+    const [doc] = resultRows<{ title: string; metadata: { importedManually?: { by: string; fileSha256: string } }; official_url: string }>(
+      await db.execute(sql`select title, metadata, official_url from library_documents where source_code = ${importFixtureAdapter.code}`)
+    );
+    assert.equal(doc.title, "Fixture notice 1");
+    assert.equal(doc.official_url, IMPORT_URL);
+    assert.equal(doc.metadata.importedManually?.by, "user_dbcheck");
+    const [run] = resultRows<{ kind: string; status: string }>(await db.execute(sql`select kind, status from library_fetch_runs where id = ${result.ok ? result.runId : null}`));
+    assert.deepEqual(run, { kind: "manual_import", status: "completed" });
+    const log = resultRows<{ outcome: string; actor_user_id: string }>(await db.execute(sql`select outcome, actor_user_id from library_import_log`));
+    assert.deepEqual(log, [{ outcome: "inserted", actor_user_id: "user_dbcheck" }]);
+  });
+
+  await check("manual import: the same page again is unchanged (provenance aside); a changed page is a new version", async () => {
+    const same = await runManualImport({ code: importFixtureAdapter.code, url: IMPORT_URL, bytes: page("Fixture notice 1", "A notice about visas."), importedBy: "user_other" }, importDeps);
+    assert.ok(same.ok && same.outcome === "unchanged" && same.version === 1, JSON.stringify(same));
+    const changed = await runManualImport({ code: importFixtureAdapter.code, url: IMPORT_URL, bytes: page("Fixture notice 1", "A corrected notice about visas."), importedBy: "user_other" }, importDeps);
+    assert.ok(changed.ok && changed.outcome === "updated" && changed.version === 2, JSON.stringify(changed));
+  });
+
+  await check("manual import: a refused address or file is logged and stores nothing; the log is append-only", async () => {
+    const offHost = await runManualImport({ code: importFixtureAdapter.code, url: "https://elsewhere.invalid/doc/x.html", bytes: page("x", "y"), importedBy: "user_dbcheck" }, importDeps);
+    assert.ok(!offHost.ok && offHost.outcome === "rejected" && offHost.runId === null);
+    const pdf = await runManualImport({ code: importFixtureAdapter.code, url: IMPORT_URL, bytes: Buffer.from("%PDF-1.4\n%%EOF\n"), importedBy: "user_dbcheck" }, importDeps);
+    assert.ok(!pdf.ok && pdf.outcome === "rejected");
+    const archived = await runManualImport(
+      { code: importFixtureAdapter.code, url: IMPORT_URL, bytes: Buffer.from(page("x", "y").toString().replace("<head>", "<head><!-- BEGIN WAYBACK TOOLBAR INSERT -->")), importedBy: "user_dbcheck" },
+      importDeps
+    );
+    assert.ok(!archived.ok && /Internet Archive/.test(archived.error));
+    const [{ n }] = resultRows<{ n: number }>(await db.execute(sql`select count(*)::int as n from library_documents where source_code = ${importFixtureAdapter.code}`));
+    assert.equal(n, 1);
+    // No policy allows UPDATE or DELETE, so in service context they see no rows; outside it an insert is refused.
+    await tx.write((t) => t.execute(sql`delete from library_import_log`));
+    await tx.write((t) => t.execute(sql`update library_import_log set outcome = 'x'`));
+    const log = resultRows<{ outcome: string }>(await db.execute(sql`select outcome from library_import_log order by created_at`));
+    assert.deepEqual(log.map((l) => l.outcome), ["inserted", "unchanged", "updated", "rejected", "rejected", "rejected"]);
+    await assert.rejects(
+      db.transaction(async (t) => {
+        await t.execute(sql`set local role app_runtime`);
+        await t.execute(sql`insert into library_import_log (source_code, actor_user_id, official_url, file_sha256, file_bytes, outcome) values (${importFixtureAdapter.code}, 'x', 'https://x.invalid/', 'x', 1, 'x')`);
+      })
+    );
+  });
+
+  await check("a manual source syncs as manual, its daily run and backfill are skipped", async () => {
+    const manual = { ...importFixtureAdapter, code: "dos_visa_bulletin" };
+    await tx.write((t) => syncSources(t, [{ adapter: manual, missingEnv: [], disabled: false, manual: true }]));
+    const [row] = resultRows<{ status: string; freshness: { staleAfterHours: number } }>(await db.execute(sql`select status, freshness from library_sources where code = 'dos_visa_bulletin'`));
+    assert.equal(row.status, "manual");
+    assert.equal(row.freshness.staleAfterHours, importFixtureAdapter.manualImportIntervalDays! * 24);
+    assert.equal((await runDaily("dos_visa_bulletin", {}, deps)).status, "skipped");
+    assert.equal((await runBackfillChunk("dos_visa_bulletin", {}, deps)).runId, null);
+    await tx.write((t) => syncSources(t, [{ adapter: manual, missingEnv: [], disabled: false, manual: false }]));
+    const [after] = resultRows<{ status: string }>(await db.execute(sql`select status from library_sources where code = 'dos_visa_bulletin'`));
+    assert.equal(after.status, "pending", "a source taken off LIBRARY_MANUAL_SOURCES goes back to pending");
   });
 
   for (const { code, count } of liveSources) {

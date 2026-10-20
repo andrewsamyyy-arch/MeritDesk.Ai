@@ -87,7 +87,8 @@ export type LibraryHttp = {
 
 export type LibraryAdapterContext = {
   sourceCode: string;
-  mode: "daily" | "backfill" | "probe";
+  /** "import": a file a person saved from the official site (./manual-import.ts); ctx.http serves only that file. */
+  mode: "daily" | "backfill" | "probe" | "import";
   http: LibraryHttp;
   now: Date;
   /** Aborted when the worker shuts down or the run's time budget is spent. */
@@ -181,6 +182,40 @@ export type FetchDocumentResult =
   /** Nothing to store for this ref (not a document after all); the reason goes in the run's notes. */
   | { kind: "skip"; reason: string };
 
+/**
+ * A kind of page or file a source's collector reads, which staff may import
+ * by hand from the official site (./manual-import.ts): the import's address
+ * must be https, on `hosts` (default: the adapter's), with a path `path`
+ * matches, and the file must be what the collector reads there.
+ */
+export type ManualImportPath = {
+  /** The address's path (pathname, case as the site writes it). */
+  path: RegExp;
+  /** The hosts this kind is on; default every host of the adapter. */
+  hosts?: readonly string[];
+  /** What the collector reads at such an address: the page's HTML, or a PDF file. */
+  file: "html" | "pdf";
+  /**
+   * "document": a page or file that becomes one document; "linked": a page
+   * or file the collector reads together with a document (the listing page
+   * that states a document's number, title or date; a memorandum a page frames).
+   */
+  role: "document" | "linked";
+  /** What it is, in words, for the import page ("A country's report page"). */
+  label: string;
+};
+
+/** One file a person saved from the official site, with the address it was saved from. */
+export type ManualImportFile = {
+  /** The official address (https, on the adapter's hosts), as checked by ./manual-import.ts. */
+  url: string;
+  contentType: "text/html" | "application/pdf";
+  bytes: Buffer;
+};
+
+/** What parseImported is given: the document's file and, when the person gave one, the linked page or file. */
+export type ManualImportInput = ManualImportFile & { linked: ManualImportFile | null };
+
 /** What a library-fed legal update says about a new document (see ./legal-updates.ts). */
 export type LibraryLegalUpdateItem = {
   itemType: LegalUpdateItemType;
@@ -239,6 +274,27 @@ export interface LibrarySourceAdapter {
    * update, or null to leave it out. Omit for sources the feed does not follow.
    */
   legalUpdateItem?(document: LibraryDocumentInput): LibraryLegalUpdateItem | null;
+  /**
+   * Sources whose sites refuse automated tools (docs/LIBRARY_SOURCES.md
+   * section 1) can be imported by hand: a platform operator saves the page
+   * or file in a browser and gives it with its official address. The three
+   * fields below go together (registry.ts checks it).
+   *
+   * The pages and files an import may name, and what the collector reads at each.
+   */
+  manualImportPaths?: readonly ManualImportPath[];
+  /** About how often the source publishes something to import; past it, /library shows the source as overdue. */
+  manualImportIntervalDays?: number;
+  /**
+   * Turns an imported file into the document the automatic collector would
+   * have stored from the same address: build the ref fetchDocument would get
+   * (its externalId and listing facts, from the address, the page, or the
+   * linked listing page) and call fetchDocument. `ctx.http` serves only the
+   * imported file and the linked one, at their addresses; any other request
+   * fails. Return a skip with the reason when the file is not one of this
+   * source's documents.
+   */
+  parseImported?(ctx: LibraryAdapterContext, input: ManualImportInput): Promise<FetchDocumentResult>;
 }
 
 /** Thrown by an adapter when a listing's layout is not the one it reads: the run fails instead of passing for a quiet day. */

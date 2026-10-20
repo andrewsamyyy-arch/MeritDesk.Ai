@@ -1,7 +1,7 @@
-import { LibraryLayoutError, type BackfillChunk, type DocumentRef, type FetchDocumentResult, type LibraryAdapterContext, type LibrarySourceAdapter } from "../../types";
+import type { BackfillChunk, DocumentRef, FetchDocumentResult, LibraryAdapterContext, LibrarySourceAdapter } from "../../types";
 import { htmlTables, parseReciprocityRows } from "./parse";
 import { chunkOf } from "./chunk";
-import { readTravelIndex, readTravelPage, travelDocument, travelRef, TRAVEL_HOSTS, type TravelListing } from "./travel";
+import { importedTravelRef, readTravelPage, travelDocument, travelImportPaths, travelIndexRefs, TRAVEL_HOSTS, type TravelIndexSpec, type TravelListing } from "./travel";
 
 // Visa reciprocity and civil documents by country, from travel.state.gov:
 // one page per country or area of authority with its nonimmigrant visa
@@ -16,7 +16,12 @@ import { readTravelIndex, readTravelPage, travelDocument, travelRef, TRAVEL_HOST
 // - Daily and backfill read the country list on the index page. The pages
 //   carry no date, so a listed page is checked again (conditional GET) every
 //   RECHECK_DAYS days.
-// - travel.state.gov's bot protection: see ./travel.ts.
+// - travel.state.gov's bot protection: see ./travel.ts. The source is kept
+//   up to date by import from the official site (../../manual-import.ts):
+//   a country page saved as HTML, with the index page as the optional
+//   linked file. With it the country and title are the index's, as in the
+//   daily run; without it the page's own heading names the country and the
+//   title is that heading alone.
 //
 // US government work: public domain, stored in full.
 
@@ -25,12 +30,18 @@ const COUNTRY_PAGE = /^\/content\/travel\/en\/us-visas\/Visa-Reciprocity-and-Civ
 const PAGE_SIZE = 100;
 const RECHECK_DAYS = 7;
 
+const INDEXES: readonly TravelIndexSpec[] = [
+  {
+    url: INDEX_URL,
+    pattern: COUNTRY_PAGE,
+    minLinks: 50,
+    linked: (link, index) => ({ kind: "country reciprocity and civil documents", listedText: link.text, listedOn: index.url, indexHeading: index.heading, country: link.text }),
+    fromPage: (page) => (page.heading ? { country: page.heading } : {}),
+  },
+];
+
 async function listCountries(ctx: LibraryAdapterContext): Promise<DocumentRef[]> {
-  const index = await readTravelIndex(ctx, INDEX_URL, COUNTRY_PAGE);
-  if (index.links.length < 50) throw new LibraryLayoutError(INDEX_URL, `only ${index.links.length} country links found`);
-  return index.links.map((link) =>
-    travelRef(link.url, { kind: "country reciprocity and civil documents", listedText: link.text, listedOn: index.url, indexHeading: index.heading, country: link.text })
-  );
+  return travelIndexRefs(ctx, INDEXES);
 }
 
 export const dosReciprocityAdapter: LibrarySourceAdapter = {
@@ -71,5 +82,12 @@ export const dosReciprocityAdapter: LibrarySourceAdapter = {
         ...(rows.length ? { reciprocity: rows } : {}),
       },
     });
+  },
+
+  manualImportPaths: travelImportPaths(INDEXES, "A country's reciprocity and civil documents page, saved as HTML,"),
+  manualImportIntervalDays: 100,
+  async parseImported(ctx, input) {
+    const ref = await importedTravelRef(ctx, input, INDEXES);
+    return "skip" in ref ? { kind: "skip", reason: ref.skip } : dosReciprocityAdapter.fetchDocument(ctx, ref);
   },
 };

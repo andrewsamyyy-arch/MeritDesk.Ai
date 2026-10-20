@@ -542,5 +542,27 @@ export function stateReportsAdapter(cfg: StateSeriesConfig): LibrarySourceAdapte
     fetchDocument(ctx, ref) {
       return fetchStateDocument(ctx, cfg, ref);
     },
+
+    // Import from the official site (../../manual-import.ts): a country's
+    // page of a www.state.gov report year, saved as HTML. The ref is the one
+    // the sitemap listing builds for that address (the sitemap's lastmod,
+    // which only the sitemap states, is left out). The archive site's pages
+    // are not taken: their report and country names come from its year
+    // index pages, and the archive no longer changes.
+    manualImportPaths: [
+      {
+        path: cfg.wwwPath,
+        hosts: [STATE_WWW],
+        file: "html",
+        role: "document",
+        label: `A country's page of a ${cfg.seriesName} on www.state.gov (https://www.state.gov/reports/...), saved as HTML`,
+      },
+    ],
+    manualImportIntervalDays: 400,
+    async parseImported(ctx, input) {
+      const [ref] = wwwRefs(cfg, [{ loc: input.url, lastmod: null }]);
+      if (!ref) return { kind: "skip", reason: `${input.url} is not a published country page of the ${cfg.seriesName} (drafts, templates and samples are not part of the report).` };
+      return fetchStateDocument(ctx, cfg, { ...ref, url: input.url });
+    },
   };
 }

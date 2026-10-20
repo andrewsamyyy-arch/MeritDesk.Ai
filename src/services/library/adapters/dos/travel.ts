@@ -1,5 +1,5 @@
 import { htmlToDocumentText, pageTitle } from "../../extract/html";
-import { sha256Hex } from "../../text";
+import { sameAddress, sha256Hex } from "../../text";
 import {
   LibraryLayoutError,
   type DocumentRef,
@@ -7,6 +7,8 @@ import {
   type LibraryAdapterContext,
   type LibraryDocType,
   type LibraryHttpResponse,
+  type ManualImportInput,
+  type ManualImportPath,
 } from "../../types";
 import { collapse, decodeHtml, travelDocumentHtml, travelHeading, travelLinks, travelMainCopy, travelPageId, type PageLink } from "./parse";
 
@@ -112,4 +114,81 @@ export function travelDocument(
       fetch: { response: page.response },
     },
   };
+}
+
+// ---------------------------------------------------------------------------
+// Import from the official site (../../manual-import.ts)
+
+/** One index page a travel.state.gov collector reads, and the listing facts it gives its own ref and each page it links. */
+export type TravelIndexSpec = {
+  url: string;
+  /** The pages it lists. */
+  pattern: RegExp;
+  /** At least this many links, or the layout changed (the daily run's check). */
+  minLinks?: number;
+  /** The index page's own listing, when the index page is a document too. */
+  self?: (index: TravelIndex) => TravelListing;
+  /** The listing of a page the index links. */
+  linked: (link: PageLink, index: TravelIndex) => TravelListing;
+  /**
+   * Listing facts the page itself states, used when the page is imported
+   * without its index page (the country a reciprocity page heads itself with).
+   */
+  fromPage?: (page: { heading: string | null; title: string | null }) => Partial<TravelListing>;
+};
+
+/** Every ref the indexes give, in their order, each page once (the daily run's and backfill's listing). */
+export async function travelIndexRefs(ctx: LibraryAdapterContext, specs: readonly TravelIndexSpec[]): Promise<DocumentRef[]> {
+  const refs: DocumentRef[] = [];
+  for (const spec of specs) {
+    const index = await readTravelIndex(ctx, spec.url, spec.pattern);
+    if (spec.minLinks && index.links.length < spec.minLinks) throw new LibraryLayoutError(spec.url, `only ${index.links.length} links found`);
+    if (spec.self) refs.push(travelRef(index.url, spec.self(index)));
+    for (const link of index.links) refs.push(travelRef(link.url, spec.linked(link, index)));
+  }
+  return uniqueRefs(refs);
+}
+
+/** The pages an import may name for these indexes: the pages they list and the index pages that are documents, and the index pages as linked files. */
+export function travelImportPaths(specs: readonly TravelIndexSpec[], what: string): ManualImportPath[] {
+  const exact = (url: string) => new RegExp(`^${new URL(url).pathname.replace(/[.*+?^${}()|[\]\\/]/g, "\\$&")}$`, "i");
+  return [
+    ...specs.map((s) => ({ path: s.pattern, file: "html" as const, role: "document" as const, label: `${what} one that ${s.url} links` })),
+    ...specs.filter((s) => s.self).map((s) => ({ path: exact(s.url), file: "html" as const, role: "document" as const, label: `The index page ${s.url}` })),
+    ...specs.map((s) => ({ path: exact(s.url), file: "html" as const, role: "linked" as const, label: `Optional: the index page ${s.url} that links the page` })),
+  ];
+}
+
+/**
+ * The ref for a travel.state.gov page imported by hand: the one the daily
+ * run builds, from the index page when it was given as the linked file (or
+ * when the page is itself an index page); otherwise a ref from the page's
+ * address, with what the index alone states (the link's words, the index's
+ * heading) left out and what the page itself states (fromPage) in its place.
+ */
+export async function importedTravelRef(
+  ctx: LibraryAdapterContext,
+  input: ManualImportInput,
+  specs: readonly TravelIndexSpec[]
+): Promise<DocumentRef | { skip: string }> {
+  const own = specs.find((s) => s.self && sameAddress(s.url, input.url));
+  if (own) {
+    const index = await readTravelIndex(ctx, input.url, own.pattern);
+    return travelRef(input.url, own.self!(index));
+  }
+  const path = new URL(input.url).pathname;
+  const spec = specs.find((s) => s.pattern.test(path));
+  if (!spec) return { skip: `${input.url} is not a page this source collects.` };
+  if (input.linked) {
+    if (!sameAddress(input.linked.url, spec.url)) return { skip: `The linked page must be the index page that lists this page, ${spec.url}.` };
+    const index = await readTravelIndex(ctx, input.linked.url, spec.pattern);
+    const link = index.links.find((l) => sameAddress(l.url, input.url));
+    if (!link) return { skip: `The index page given (${index.url}) does not link ${input.url}, so the collector would not collect it.` };
+    return travelRef(input.url, spec.linked(link, index));
+  }
+  const html = decodeHtml(input.bytes, null);
+  const main = travelMainCopy(html);
+  // Not read from the index: no listed words, no "listed on" (the page was not seen listed there).
+  const listing = { ...spec.linked({ url: input.url, text: "", title: null }, { url: spec.url, heading: null, links: [] }), listedOn: "" };
+  return travelRef(input.url, { ...listing, ...spec.fromPage?.({ heading: travelHeading(html, main), title: pageTitle(html) }) });
 }

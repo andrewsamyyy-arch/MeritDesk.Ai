@@ -74,6 +74,11 @@ export function sanitizeDatabaseError(err: unknown): unknown {
   return err;
 }
 
+/** A statement Postgres cancelled (SQLSTATE 57014), as statement_timeout does, after sanitizeDatabaseError. */
+export function isQueryCanceledError(err: unknown): boolean {
+  return err instanceof DatabaseQueryError && err.code === "57014";
+}
+
 /** An AWS SDK service error (it carries $metadata with the HTTP status). */
 function awsStatus(err: Error): number | null {
   const metadata = (err as { $metadata?: { httpStatusCode?: unknown } }).$metadata;
