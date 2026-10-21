@@ -24,19 +24,19 @@ import { getEoirJudgeProfile, queryEoirStats, searchEoirJudges } from "./service
 
 const fy = z.number().int().min(1950).max(2100);
 
-const searchSchema = z.object({
+export const eoirSearchJudgesInputSchema = z.object({
   name: z.string().trim().max(100).optional().describe('Part of the judge\'s name as EOIR records it ("Smith", "Garcia M"), or EOIR\'s judge code.'),
   court: z.string().trim().max(5).optional().describe('EOIR\'s court (base city) code, e.g. "HOU" for Houston, "SFR" for San Francisco.'),
   offset: z.number().int().min(0).max(1000).optional(),
 });
 
-const profileSchema = z.object({
+export const eoirJudgeProfileInputSchema = z.object({
   judge_code: z.string().trim().min(1).max(5).describe("EOIR's judge code, from search_eoir_judges."),
   fy_from: fy.optional().describe("First fiscal year (October to September). Default: the judge's last five fiscal years with completions."),
   fy_to: fy.optional().describe("Last fiscal year."),
 });
 
-const querySchema = z.object({
+export const eoirQueryStatsInputSchema = z.object({
   measure: z.enum(STAT_MEASURES).describe(
     "completions: completed proceedings and their outcomes (decision codes, in absentia). applications: applications for relief and the judge's decisions on them (default ASYL). appeals: appeals to the Board from completed proceedings and the Board's decisions (default CASE APPEAL). processing: days from the proceeding's receipt by the court to its completion."
   ),
@@ -73,7 +73,7 @@ function logEntry(snapshot: SnapshotView, title: string, query: unknown, content
   };
 }
 
-const NO_SNAPSHOT =
+export const EOIR_NO_SNAPSHOT =
   "The app has not loaded EOIR's case data release yet (the statistics job runs daily in the worker), so there are no EOIR statistics to report. Say so; do not estimate figures.";
 
 function invalid(error: z.ZodError) {
@@ -90,7 +90,7 @@ function finish(ctx: ToolExecutionContext, snapshot: SnapshotView, title: string
 }
 
 async function executeSearch(input: unknown, ctx: ToolExecutionContext) {
-  const parsed = searchSchema.safeParse(input);
+  const parsed = eoirSearchJudgesInputSchema.safeParse(input);
   if (!parsed.success) return invalid(parsed.error);
   const q = parsed.data;
   if (!q.name && !q.court) return { content: "Give a name (or judge code), a court code, or both.", isError: true };
@@ -100,13 +100,13 @@ async function executeSearch(input: unknown, ctx: ToolExecutionContext) {
   } catch (err) {
     return { content: `The EOIR statistics could not be read (${err instanceof Error ? err.message : String(err)}).`, isError: true };
   }
-  if (!found.snapshot) return { content: NO_SNAPSHOT };
+  if (!found.snapshot) return { content: EOIR_NO_SNAPSHOT };
   const offset = q.offset ?? 0;
   return finish(ctx, found.snapshot, `EOIR statistics: judges matching ${q.name ?? ""} ${q.court ?? ""}`.trim(), q, judgeSearchLines(found.snapshot, { name: q.name, court: q.court }, found, offset));
 }
 
 async function executeProfile(input: unknown, ctx: ToolExecutionContext) {
-  const parsed = profileSchema.safeParse(input);
+  const parsed = eoirJudgeProfileInputSchema.safeParse(input);
   if (!parsed.success) return invalid(parsed.error);
   const q = parsed.data;
   let read;
@@ -115,14 +115,14 @@ async function executeProfile(input: unknown, ctx: ToolExecutionContext) {
   } catch (err) {
     return { content: `The EOIR statistics could not be read (${err instanceof Error ? err.message : String(err)}).`, isError: true };
   }
-  if (!read.snapshot) return { content: NO_SNAPSHOT };
+  if (!read.snapshot) return { content: EOIR_NO_SNAPSHOT };
   const p = read.profile;
   if (!p) return { content: `No judge has the code ${q.judge_code.toUpperCase()} in this snapshot. Find the code with search_eoir_judges.`, isError: true };
   return finish(ctx, read.snapshot, `EOIR statistics: profile of judge ${p.judge.code}`, q, judgeProfileLines(read.snapshot, p));
 }
 
 async function executeQuery(input: unknown, ctx: ToolExecutionContext) {
-  const parsed = querySchema.safeParse(input);
+  const parsed = eoirQueryStatsInputSchema.safeParse(input);
   if (!parsed.success) return invalid(parsed.error);
   const q = parsed.data;
   let read;
@@ -146,12 +146,12 @@ async function executeQuery(input: unknown, ctx: ToolExecutionContext) {
     if (err instanceof StatQueryError) return { content: err.message, isError: true };
     return { content: `The EOIR statistics could not be read (${err instanceof Error ? err.message : String(err)}).`, isError: true };
   }
-  if (!read.snapshot) return { content: NO_SNAPSHOT };
+  if (!read.snapshot) return { content: EOIR_NO_SNAPSHOT };
   const r = read.result!;
   return finish(ctx, read.snapshot, `EOIR statistics: ${r.measure} by ${r.groupBy}`, q, statResultLines(read.snapshot, r));
 }
 
-const SCOPE =
+export const EOIR_STATS_SCOPE =
   "The app computes these from EOIR's public case data release (EOIR's FOIA library), loaded monthly as aggregate counts: no record of any person or case is kept, and nothing you send leaves the app. Never put a client's name, A-number or other case detail in a call.";
 
 export const searchEoirJudgesTool: SkillTool = {
@@ -159,9 +159,9 @@ export const searchEoirJudgesTool: SkillTool = {
     name: "search_eoir_judges",
     description:
       "Find immigration judges in the app's EOIR statistics by name (as EOIR records it) or EOIR judge code, and/or by court code: each with EOIR's judge code, the courts and fiscal years of their completed proceedings and their number of completions. " +
-      SCOPE +
+      EOIR_STATS_SCOPE +
       " Use the judge_code with eoir_judge_profile or query_eoir_stats.",
-    input_schema: toJsonSchemaObject(searchSchema) as Anthropic.Tool.InputSchema,
+    input_schema: toJsonSchemaObject(eoirSearchJudgesInputSchema) as Anthropic.Tool.InputSchema,
   },
   execute: executeSearch,
 };
@@ -172,9 +172,9 @@ export const eoirJudgeProfileTool: SkillTool = {
     description:
       "One immigration judge's historical record in the app's EOIR statistics, for a period of fiscal years (default: the judge's last five): completions by year, outcomes by EOIR decision code, in absentia, representation and custody mix, asylum decisions compared with the judge's court and all courts, asylum by representation, custody and nationality, other relief (cancellation, adjustment, voluntary departure, waivers), processing times, and Board appeal outcomes. " +
       "Every figure comes with its denominator and the snapshot. " +
-      SCOPE +
+      EOIR_STATS_SCOPE +
       " Rates describe past outcomes and do not predict any individual case: say so wherever you use them.",
-    input_schema: toJsonSchemaObject(profileSchema) as Anthropic.Tool.InputSchema,
+    input_schema: toJsonSchemaObject(eoirJudgeProfileInputSchema) as Anthropic.Tool.InputSchema,
   },
   execute: executeProfile,
 };
@@ -185,9 +185,9 @@ export const queryEoirStatsTool: SkillTool = {
     description:
       "Query the app's EOIR statistics: completions and outcomes, applications for relief and their grant and denial rates, Board appeal outcomes, or processing times, filtered by judge, court, nationality, case type, custody, representation, application, appeal type and fiscal years, grouped by one dimension. " +
       "Returns the counts, rates with their denominators, the filters applied and the snapshot; a combination the statistics do not hold (a judge by nationality for completions, for one) is refused with what to ask instead. " +
-      SCOPE +
+      EOIR_STATS_SCOPE +
       " Rates describe past outcomes and do not predict any individual case: say so wherever you use them.",
-    input_schema: toJsonSchemaObject(querySchema) as Anthropic.Tool.InputSchema,
+    input_schema: toJsonSchemaObject(eoirQueryStatsInputSchema) as Anthropic.Tool.InputSchema,
   },
   execute: executeQuery,
 };

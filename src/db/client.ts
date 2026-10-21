@@ -152,3 +152,10 @@ export async function withServiceContext<T>(
     throw sanitizeDatabaseError(err);
   }
 }
+
+/**
+ * withTenantContext's shape, for functions that take their transaction
+ * runner as a parameter (defaulting to withTenantContext) so a check script
+ * can run their SQL in PGlite (src/lib/connector/, src/services/connector/).
+ */
+export type TenantTransactionRunner = <T>(tenantId: string, callback: (tx: typeof db) => Promise<T>) => Promise<T>;

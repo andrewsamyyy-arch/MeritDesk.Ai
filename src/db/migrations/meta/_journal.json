@@ -85,6 +85,20 @@
       "when": 1792534072770,
       "tag": "0011_library_newest_idx",
       "breakpoints": true
+    },
+    {
+      "idx": 12,
+      "version": "7",
+      "when": 1792550754758,
+      "tag": "0012_connector",
+      "breakpoints": true
+    },
+    {
+      "idx": 13,
+      "version": "7",
+      "when": 1792553468293,
+      "tag": "0013_connector_unrecognized_clients",
+      "breakpoints": true
     }
   ]
 }

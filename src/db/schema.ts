@@ -6,6 +6,7 @@ import {
   timestamp,
   jsonb,
   integer,
+  doublePrecision,
   boolean,
   date,
   uniqueIndex,
@@ -370,6 +371,74 @@ export const auditLogs = pgTable("audit_logs", {
 }, (t) => ({
   tenantIdx: index("audit_logs_tenant_idx").on(t.tenantId),
   createdAtIdx: index("audit_logs_created_at_idx").on(t.createdAt),
+}));
+
+// ---------------------------------------------------------------------------
+// Connector (src/services/connector/, docs/CONNECTORS.md): the remote MCP
+// server at /api/mcp that Claude and ChatGPT connect to. Both tables are
+// tenant data under the usual tenant_isolation policy
+// (src/db/migrations/0012_connector.sql).
+// ---------------------------------------------------------------------------
+
+/**
+ * A firm's connector switches (one row per tenant; no row means both off).
+ * The library tools need no switch. The case-work tools (matters, documents
+ * lists, skill runs, legal updates) are listed only while case_work_enabled
+ * is on AND disclosure_version is the current CONNECTOR_DISCLOSURE_VERSION
+ * (src/lib/connector/disclosure.ts): a new disclosure turns them off until an
+ * owner/admin acknowledges it again.
+ */
+export const tenantConnectorSettings = pgTable("tenant_connector_settings", {
+  id: uuid("id").primaryKey().defaultRandom(),
+  tenantId: uuid("tenant_id").notNull().references(() => tenants.id, { onDelete: "cascade" }),
+  caseWorkEnabled: boolean("case_work_enabled").notNull().default(false),
+  // The disclosure version the owner/admin acknowledged when turning case work on.
+  disclosureVersion: text("disclosure_version"),
+  disclosureAcknowledgedBy: text("disclosure_acknowledged_by"), // Clerk user id
+  disclosureAcknowledgedAt: timestamp("disclosure_acknowledged_at", { withTimezone: true }),
+  // Clean documents may get a short-lived download link through the connector. Off by default.
+  allowDocumentDownloads: boolean("allow_document_downloads").notNull().default(false),
+  updatedBy: text("updated_by").notNull(), // Clerk user id
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+}, (t) => ({
+  tenantIdx: uniqueIndex("tenant_connector_settings_tenant_idx").on(t.tenantId),
+}));
+
+/**
+ * Token buckets for the connector's rate limits (src/services/connector/rate-limit.ts):
+ * one row per tenant and bucket ("tenant", "user:<id>", "run:user:<id>", ...).
+ * Refilled lazily by the statement that takes a token, so the row only
+ * changes when a call is made.
+ */
+export const connectorRateBuckets = pgTable("connector_rate_buckets", {
+  tenantId: uuid("tenant_id").notNull().references(() => tenants.id, { onDelete: "cascade" }),
+  bucketKey: text("bucket_key").notNull(),
+  tokens: doublePrecision("tokens").notNull(),
+  refilledAt: timestamp("refilled_at", { withTimezone: true }).notNull().defaultNow(),
+}, (t) => ({
+  pk: primaryKey({ columns: [t.tenantId, t.bucketKey] }),
+}));
+
+/**
+ * OAuth client ids a firm's members connected the connector from that are
+ * not on the platform's allow list (CONNECTOR_ALLOWED_CLIENT_IDS and
+ * CONNECTOR_ALLOWED_CLIENT_ID_PREFIXES, src/services/connector/config.ts),
+ * so they got the library tools only. The Firm page shows them to the
+ * owner/admin, who passes the real Claude and ChatGPT ones to the
+ * platform's operator (src/lib/connector/unrecognized-clients.ts). Never a
+ * token, only the client id. Migration 0013.
+ */
+export const connectorUnrecognizedClients = pgTable("connector_unrecognized_clients", {
+  tenantId: uuid("tenant_id").notNull().references(() => tenants.id, { onDelete: "cascade" }),
+  clientId: text("client_id").notNull(),
+  firstSeenAt: timestamp("first_seen_at", { withTimezone: true }).notNull().defaultNow(),
+  lastSeenAt: timestamp("last_seen_at", { withTimezone: true }).notNull().defaultNow(),
+  seenCount: integer("seen_count").notNull().default(1),
+  lastUserId: text("last_user_id").notNull(), // Clerk user id of the member who last connected through it
+}, (t) => ({
+  pk: primaryKey({ columns: [t.tenantId, t.clientId] }),
+  lastSeenIdx: index("connector_unrecognized_clients_last_seen_idx").on(t.tenantId, t.lastSeenAt),
 }));
 
 // ---------------------------------------------------------------------------

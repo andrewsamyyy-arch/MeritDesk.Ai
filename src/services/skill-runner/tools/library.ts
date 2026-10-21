@@ -39,7 +39,7 @@ const SEARCH_RESULTS_PER_CALL = 10;
 const DEFAULT_READ_CHARS = 20_000;
 const MAX_READ_CHARS = 40_000;
 
-const searchInputSchema = z.object({
+export const searchInputSchema = z.object({
   query: z
     .string()
     .trim()
@@ -67,13 +67,13 @@ const searchInputSchema = z.object({
   offset: z.number().int().min(0).max(1000).optional().describe("Results to skip, for the next page (the result says what to pass)."),
 });
 
-const readInputSchema = z.object({
+export const readInputSchema = z.object({
   document_id: z.string().uuid().describe("The document_id a search_library or lookup_library_citation result gave."),
   offset: z.number().int().min(0).optional().describe("Character offset to start from, to read on (the result says what to pass). Default 0."),
   max_chars: z.number().int().min(1_000).max(MAX_READ_CHARS).optional().describe(`Characters to return, at most ${MAX_READ_CHARS}. Default ${DEFAULT_READ_CHARS}.`),
 });
 
-const lookupInputSchema = z.object({
+export const lookupInputSchema = z.object({
   citation: z
     .string()
     .trim()
@@ -89,7 +89,7 @@ function day(date: Date | null): string {
 }
 
 /** "last refreshed ... (current)" or a STALE warning the model must pass on. */
-function refreshLine(source: SourceFreshness): string {
+export function refreshLine(source: SourceFreshness): string {
   if (!source.lastSuccessAt) {
     return `the app has not yet completed a refresh of this source from the official site: treat this copy as possibly out of date and say so`;
   }
@@ -98,7 +98,7 @@ function refreshLine(source: SourceFreshness): string {
     : `last refreshed from the official site ${day(source.lastSuccessAt)} (current)`;
 }
 
-function statusLabel(status: string): string {
+export function statusLabel(status: string): string {
   switch (status) {
     case "precedential":
       return "precedential";
@@ -111,7 +111,7 @@ function statusLabel(status: string): string {
   }
 }
 
-function standingLines(item: { withdrawnAt: Date | null; supersededById?: string | null }): string[] {
+export function standingLines(item: { withdrawnAt: Date | null; supersededById?: string | null }): string[] {
   const lines: string[] = [];
   if (item.withdrawnAt) lines.push("   WITHDRAWN: the source no longer lists this document or marks it withdrawn; do not rely on it without checking the official site.");
   if (item.supersededById) lines.push("   SUPERSEDED: the source names a later document that replaces this one (read it for details).");
@@ -150,10 +150,10 @@ function logEntry(params: {
   };
 }
 
-const HEADER =
+export const LIBRARY_RESULT_HEADER =
   "From this app's library: its own copies of official sources, collected directly from the government and court sites. Cite each document by its official URL (never the library), and say when a source is marked STALE.";
 
-function hitLines(hit: LibrarySearchHit, n: number): string[] {
+export function hitLines(hit: LibrarySearchHit, n: number): string[] {
   const meta = [hit.court ?? hit.agency, hit.date ?? (hit.documentYear ? String(hit.documentYear) : null), statusLabel(hit.precedentialStatus)].filter(Boolean);
   return [
     `${n}. ${hit.title}${hit.citations.length ? `, ${hit.citations.join("; ")}` : ""}`,
@@ -197,11 +197,11 @@ async function executeSearch(input: unknown, ctx: ToolExecutionContext) {
   const offset = q.offset ?? 0;
   if (result.hits.length === 0) {
     return {
-      content: `${HEADER}\n\nNo library document matches "${q.query}"${q.groups?.length || q.sources?.length || q.date_from || q.date_to || q.precedential_only || q.court || q.country ? " with these filters" : ""}. The library may not hold this source yet; if you have web tools, search the official site, otherwise treat the point as unverified.`,
+      content: `${LIBRARY_RESULT_HEADER}\n\nNo library document matches "${q.query}"${q.groups?.length || q.sources?.length || q.date_from || q.date_to || q.precedential_only || q.court || q.country ? " with these filters" : ""}. The library may not hold this source yet; if you have web tools, search the official site, otherwise treat the point as unverified.`,
     };
   }
   const lines = [
-    HEADER,
+    LIBRARY_RESULT_HEADER,
     "",
     `Library search for "${q.query}": showing ${offset + 1}-${offset + result.hits.length} of ${result.total}${result.totalCapped ? "+" : ""}.${result.citation ? ` Read as the citation ${result.citation.normalized}.` : ""}${result.order === "date" ? " Too many documents match to rank them by relevance, so these are the newest; search again with more specific words or filters." : ""}`,
     "",
@@ -246,7 +246,7 @@ async function executeRead(input: unknown, ctx: ToolExecutionContext) {
   const summary = typeof doc.metadata.summary === "string" ? doc.metadata.summary : null;
   const end = doc.offset + doc.text.length;
   const lines = [
-    HEADER,
+    LIBRARY_RESULT_HEADER,
     "",
     `${doc.title}${doc.citations.length ? `, ${doc.citations.join("; ")}` : ""}`,
     `document_id: ${doc.id} | ${[doc.court ?? doc.agency, ...dates, statusLabel(doc.precedentialStatus)].filter(Boolean).join(" | ")}`,
@@ -286,7 +286,7 @@ async function executeRead(input: unknown, ctx: ToolExecutionContext) {
   return { content };
 }
 
-function matchLines(match: CitationMatch, n: number): string[] {
+export function matchLines(match: CitationMatch, n: number): string[] {
   const how =
     match.matchedBy === "exact"
       ? "exact citation"
@@ -315,10 +315,10 @@ async function executeLookup(input: unknown, ctx: ToolExecutionContext) {
   const read = result.citation ? `Read as ${result.citation.kind === "other" ? "a name or a citation form the library does not parse" : `the citation ${result.citation.normalized}`}.` : "";
   if (result.matches.length === 0) {
     return {
-      content: `${HEADER}\n\n${read} Not found in the library. That does not mean the authority does not exist: the library may not hold its source yet. If you have web tools, confirm it at the official site; otherwise mark it unverified.`,
+      content: `${LIBRARY_RESULT_HEADER}\n\n${read} Not found in the library. That does not mean the authority does not exist: the library may not hold its source yet. If you have web tools, confirm it at the official site; otherwise mark it unverified.`,
     };
   }
-  const content = [HEADER, "", read, "", ...result.matches.flatMap((m, i) => [...matchLines(m, i + 1), ""]), "A lookup confirms the citation and its official link, not what the authority holds: read it with read_library_document before relying on it."]
+  const content = [LIBRARY_RESULT_HEADER, "", read, "", ...result.matches.flatMap((m, i) => [...matchLines(m, i + 1), ""]), "A lookup confirms the citation and its official link, not what the authority holds: read it with read_library_document before relying on it."]
     .join("\n")
     .trim();
   if (!chargeRequestBytes(ctx, content)) {

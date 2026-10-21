@@ -112,6 +112,26 @@ pg_roles WHERE rolname = current_user;` (both false).
    this webhook, signing up and creating an organization in Clerk will not
    create a matching `Tenant`/`Membership` row in the database, and the app
    will tell you so on first load.
+6. For the Claude and ChatGPT connector (see "The Claude and ChatGPT
+   connector" below and `docs/CONNECTORS.md` section 3), Clerk is the OAuth
+   authorization server. Under OAuth applications, **Scopes** tab: create
+   the custom scope `practice:connector` (or the value of
+   `CONNECTOR_REQUIRED_SCOPE`); the connector refuses any token without it.
+   Settings tab: turn on **Publish CIMD support**, and **Publish DCR support**
+   only until the Claude and ChatGPT client ids are known (see
+   `docs/CONNECTORS.md` section 3, "First connection"); set **Default scopes
+   for dynamic clients** to `openid profile email user:org:read
+   practice:connector`, keep **Require PKCE** on, keep the consent screen on,
+   and keep **JWT access tokens** (the connector refuses opaque ones). The
+   case-work tools also need the client allow list
+   (`CONNECTOR_ALLOWED_CLIENT_IDS` / `CONNECTOR_ALLOWED_CLIENT_ID_PREFIXES`):
+   with neither set, every connection gets the library tools only. No
+   redirect URIs need adding for Claude or ChatGPT when they
+   register themselves (CIMD or DCR); a pre-registered client needs
+   `https://claude.ai/api/mcp/auth_callback` (Claude), a loopback
+   `http://localhost:<port>/callback` (Claude Code), or the redirect URI
+   ChatGPT shows for the server (`https://chatgpt.com/connector_platform_oauth_redirect`
+   or `https://chatgpt.com/connector/oauth/<callback id>`).
 
 ### AWS (S3 document storage)
 
@@ -407,6 +427,8 @@ the change it records, through `recordAuditEvent` in
 | `matter.update` | a matter's details (status, venue, circuit, court, NTA date, one-year clock date, next hearing date) are changed on the matter page (`after.changedFields` names the fields; `before.status` / `after.status`) | the user |
 | `legal_update.review` | an attorney or owner/admin marks a legal update reviewed (`after.hasNote`; the note is never logged) | the user |
 | `legal_update.check_requested` | an owner/admin asks for a legal-update check now (`after.queued`) | the user |
+| `connector_settings.update` | an owner/admin turns the connector's case work or download links on or off (`before`/`after`: `caseWorkEnabled`, `allowDocumentDownloads`, `disclosureVersion`; `after.disclosureAcknowledged`) | the user |
+| `connector.tool_call` | a case-work tool of the Claude and ChatGPT connector is called, reads included (`resource_id` is the tool; `after.matterId`, `after.skillRunId` or `after.documentId`, `after.oauthClientId`, `after.outcome`; for `list_matters` also `after.matterIds` (at most 50), `after.filters`, `after.limit` and `after.offset`) | the user |
 
 Every row has the tenant, the actor (a Clerk user id, or a `system:` id for
 what the app does itself, with the user the run was for in
@@ -994,6 +1016,61 @@ probe script, scheduling, licensing and politeness. In short:
   <code>[:N]` any registered source. `npm run eoir-stats:check` checks the
   EOIR statistics load and queries on PGlite.
 
+### The Claude and ChatGPT connector
+
+The app is also a remote MCP server at `<app origin>/api/mcp` that a firm's
+members add to Claude (custom connector) or ChatGPT (custom MCP server),
+each signing in with their own app account through OAuth, with Clerk as the
+authorization server. `docs/CONNECTORS.md` is the full guide: the tools,
+setup for the firm and for the platform, authentication, privacy, directory
+submission, the requirements it was built to and what has not been verified.
+In short:
+
+- **Library tools for everyone:** `search` and `fetch` (the shapes ChatGPT
+  deep research and company knowledge expect), `search_library`,
+  `read_library_document`, `lookup_library_citation` and the three EOIR
+  statistics tools. Read-only, global data, official URLs as citations.
+- **Case-work tools per firm:** `list_matters`, `get_matter` (details,
+  documents list with scan status, recent runs), `list_skills`, `run_skill`
+  (editor roles, `confirm: true`, not read-only), `get_skill_run`,
+  `list_legal_updates`, and `get_document_download_link` (clean documents,
+  5-minute links, only with its own switch). Off until an owner/admin turns
+  them on in the Firm page's connector section after acknowledging a
+  versioned disclosure (`tenant_connector_settings`, migration 0012; audited
+  as `connector_settings.update`). When off, they are not listed at all.
+  They are also offered only to OAuth clients on the platform's allow list
+  (`CONNECTOR_ALLOWED_CLIENT_IDS`, `CONNECTOR_ALLOWED_CLIENT_ID_PREFIXES`;
+  none set means none): anyone can register a client named "Claude" with
+  Clerk, so a client id, not a name, is what is trusted. Unlisted client ids
+  are recorded (`connector_unrecognized_clients`, migration 0013) and shown
+  to the owner/admin on the Firm page. Every case-work call is audited as
+  `connector.tool_call`. `get_skill_run` replaces A-numbers and dates of
+  birth with a redaction marker; reports still name the client.
+- **Identity:** a JWT access token from Clerk carrying the custom scope
+  (`practice:connector` by default) and the firm chosen on Clerk's consent
+  screen (`org_id`, from the `user:org:read` scope; required, no fallback).
+  User and firm resolve to tenant, membership and role through
+  `resolveTenantMembership`, as `getCurrentTenant` does; the role is Clerk's
+  current one (cached 60 seconds for reads, read fresh for `run_skill` and
+  download links); banned or locked users are refused. Organizations not
+  synced as tenants are refused.
+- **Safety:** zod-validated inputs, results framed as quoted data and capped
+  at 100,000 characters, an in-memory per-IP limit before authentication,
+  Postgres token-bucket rate limits per member and per firm
+  (`connector_rate_buckets`), stricter for `run_skill` (including a per-firm
+  daily cap, `CONNECTOR_RUN_SKILL_DAILY_LIMIT`, default 50).
+- **Routes:** `/api/mcp` and the `/.well-known/oauth-protected-resource`
+  (root and `/api/mcp`) and `/.well-known/oauth-authorization-server`
+  documents are public in `src/proxy.ts`; the handler authenticates every
+  request itself.
+- **Environment (web app):** `CONNECTOR_PUBLIC_ORIGIN` (the public origin,
+  for example `https://app.example.com`; required in production, where the
+  connector answers 500 without it), `CONNECTOR_ALLOWED_CLIENT_IDS` and
+  `CONNECTOR_ALLOWED_CLIENT_ID_PREFIXES` (the recognized Claude and ChatGPT
+  clients), and optionally `CONNECTOR_REQUIRED_SCOPE`,
+  `CONNECTOR_RUN_SKILL_DAILY_LIMIT`, `CONNECTOR_IP_REQUESTS_PER_MINUTE`,
+  `CONNECTOR_IP_AUTH_FAILURES_PER_MINUTE` and, rarely, `CLERK_OAUTH_ISSUER`.
+
 ### Running document generation locally (I-130 expedite build and drafting skills)
 
 The same applies to every skill with `generate_document` or
@@ -1033,8 +1110,10 @@ matching item in "5. First deploy checklist" has been done.
   the tool sandbox (uid pool, namespaces, limits) and every tool in it;
   browser uploads with the encryption header and the bucket's CORS rule;
   the Anthropic requests (web tools, fallback beta, token counting); the
-  legal-update monitor's fetches and summaries. There is no automated test
-  suite.
+  legal-update monitor's fetches and summaries; the Claude and ChatGPT
+  connector's OAuth with Clerk and its use from Claude and ChatGPT
+  (`docs/CONNECTORS.md` section 8 lists what was checked in-process). There
+  is no automated test suite.
 - **The Python generators and form fillers** (the asylum fee proof packet,
   written pleadings, the orthography corrected copy, and the I-589, VAWA
   and I-90 form fillers) have not run anywhere: there was no Python where
@@ -1166,6 +1245,15 @@ reset --hard` rewrites them all.
    And web app only:
    ```bash
    fly secrets set -a <web-app-name> CLERK_SECRET_KEY=... CLERK_WEBHOOK_SECRET=placeholder-until-step-7
+   ```
+   For the Claude and ChatGPT connector, also on the web app only, its
+   public origin (no path; the connector's server URL is this plus
+   `/api/mcp`; the connector refuses to answer in production without it).
+   It is not a secret, but setting it here keeps it out of the image. The
+   client allow list comes later, after a first test connection shows the
+   client ids (`docs/CONNECTORS.md` section 3, "First connection"):
+   ```bash
+   fly secrets set -a <web-app-name> CONNECTOR_PUBLIC_ORIGIN=https://<web-app-name>.fly.dev
    ```
 5. Deploy both, **worker first**:
    ```bash
@@ -1406,6 +1494,74 @@ figures in `fly.worker.toml` are estimates until the load items are done.
 **Library**
 
 - [ ] Everything in "6. Library first deploy checklist" below.
+
+**Claude and ChatGPT connector** (`docs/CONNECTORS.md`; synthetic data only)
+
+- [ ] **Clerk settings.** OAuth applications, Scopes: `practice:connector`
+  exists. Settings: Publish CIMD support on (DCR only until the client ids are
+  known), default scopes for dynamic clients `openid profile email
+  user:org:read practice:connector`, Require PKCE on, consent screen on, JWT
+  access tokens. `https://<clerk frontend api>/.well-known/oauth-authorization-server`
+  lists `registration_endpoint`, `client_id_metadata_document_supported:
+  true`, `none` in `token_endpoint_auth_methods_supported`, `S256`,
+  `user:org:read` and `org_id`.
+- [ ] **Environment.** `CONNECTOR_PUBLIC_ORIGIN` is set on the web app;
+  `curl https://<web app>/.well-known/oauth-protected-resource/api/mcp`
+  returns `resource` exactly `https://<web app>/api/mcp` and Clerk's issuer
+  (exactly its metadata's `issuer`) as the only authorization server.
+- [ ] **401.** `curl -i -X POST https://<web app>/api/mcp` returns 401 with
+  `WWW-Authenticate: Bearer resource_metadata="..."`; `/matters` still
+  redirects to sign-in.
+- [ ] **Migrations 0012 and 0013.** `tenant_connector_settings`,
+  `connector_rate_buckets` and `connector_unrecognized_clients` exist with
+  forced RLS; as the runtime role each shows only its own tenant's rows.
+- [ ] **Claude, custom connector.** Add the server URL with no client id;
+  Connect opens Clerk's sign-in and a consent screen with an organization
+  selector; the connector lists the library tools and `get_connection_info`
+  only. `search` and `read_library_document` return official URLs. Decode
+  the access token if you can (or read Clerk's logs): `scp` or `scope`
+  holds `practice:connector` and `org_id` the chosen organization; without
+  the scope every call is refused 403 naming it.
+- [ ] **First connection, client ids.** With case work on but no allow list,
+  `get_connection_info` says the client is not recognized and the Firm page
+  lists its client id with when it was first seen. Add Claude's id (a CIMD
+  URL: `CONNECTOR_ALLOWED_CLIENT_IDS`, or a prefix ending in a slash after
+  the host in `CONNECTOR_ALLOWED_CLIENT_ID_PREFIXES`) and ChatGPT's, restart,
+  and the case-work tools appear. Then turn Publish DCR support off and check
+  both still connect.
+- [ ] **Case work.** As owner/admin turn it on (the button stays disabled
+  until the acknowledgment is ticked); `connector_settings.update` is
+  written. Reconnect or refresh the tools in Claude: the case-work tools
+  appear; as a `read_only` member `run_skill` is absent. `list_matters`,
+  `get_matter` and `get_skill_run` write `connector.tool_call` rows.
+  `run_skill` asks for confirmation in Claude, queues a run visible on the
+  matter page, and writes `skill_run.requested` with `after.via: "connector"`
+  plus `connector.tool_call` with the run id.
+- [ ] **Member of two firms.** Connect choosing firm B: `get_connection_info`
+  names firm B; nothing of firm A is listed. For this member, a token without
+  a firm (an opaque token, or a client that did not get `user:org:read`) is
+  refused with the reconnect message.
+- [ ] **Role change and removal.** Demote an attorney to `org:read_only` in
+  Clerk: within a minute `run_skill` disappears from a fresh tool list and is
+  refused. Remove the member from the organization: the next call is refused
+  with 403.
+- [ ] **Downloads.** Off: no `get_document_download_link`. On: absent for
+  a `read_only` member; for an editor Claude asks for confirmation; a clean
+  document gives a 5-minute link (`document.download` with `after.via:
+  "connector"`); a pending or infected one is refused with
+  `document.download_blocked`.
+- [ ] **ChatGPT.** Add the server as a custom MCP server with OAuth (an
+  admin may have to allow custom servers first); the OAuth flow completes
+  (check which redirect URI ChatGPT used); a deep research run calls `search`
+  and `fetch` and cites the official URLs.
+- [ ] **Rate limits.** Six `run_skill` calls within an hour by one member:
+  the sixth is refused with the wait time; `connector_rate_buckets` holds the
+  member's and the firm's rows, including `run_skill:tenant:day`.
+- [ ] **Revocation and bans.** Revoke a connection's token in Clerk and note
+  whether the next call (after up to a minute) is refused 401: the logs say
+  if Clerk's verify endpoint did not answer for JWT tokens, in which case
+  revocation takes effect at token expiry (a day). Ban the user in Clerk: the
+  next call after up to a minute is refused 401.
 
 **Legal updates**
 

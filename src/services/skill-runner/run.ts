@@ -170,8 +170,15 @@ export async function enqueueSkillRun(params: {
   requesterRole: MembershipRole;
   attorneyNote?: string;
   retryOfRunId?: string;
+  /**
+   * Set when the run is queued from Claude or ChatGPT through the connector
+   * (src/services/connector/): the skill_run.requested entry says so
+   * (after.via "connector"), and the connector's own connector.tool_call
+   * entry is written in the same transaction as the run row.
+   */
+  connectorCall?: { tool: string; oauthClientId: string };
 }) {
-  const { tenantId, matterId, skillName, requestedBy, requesterRole, attorneyNote, retryOfRunId } = params;
+  const { tenantId, matterId, skillName, requestedBy, requesterRole, attorneyNote, retryOfRunId, connectorCall } = params;
   // skillName arrives from a Server Action, i.e. from the browser: check it
   // against the registry rather than trusting the static type.
   if (!isSupportedSkillName(skillName)) {
@@ -283,8 +290,25 @@ export async function enqueueSkillRun(params: {
         retryOfRunId: retryOfRunId ?? null,
         // Whether a case note came with the request; never the note itself.
         attorneyNoteProvided: Boolean(attorneyNote),
+        ...(connectorCall ? { via: "connector" } : {}),
       },
     });
+    if (connectorCall) {
+      await recordAuditEvent(tx, {
+        tenantId,
+        actorUserId: requestedBy,
+        action: AUDIT_ACTIONS.connectorToolCall,
+        resourceType: "connector_tool",
+        resourceId: connectorCall.tool,
+        after: {
+          matterId,
+          skillRunId: run.id,
+          skillName: skillDef.name,
+          oauthClientId: connectorCall.oauthClientId,
+          outcome: "queued",
+        },
+      });
+    }
 
     return run.id;
   });

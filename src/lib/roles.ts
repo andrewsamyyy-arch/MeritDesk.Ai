@@ -33,6 +33,14 @@ export const PROFILE_CONFIRM_ROLES: readonly MembershipRole[] = ["owner_admin", 
  */
 export const FIRM_IDENTITY_EDIT_ROLES: readonly MembershipRole[] = ["owner_admin", "attorney"];
 
+/**
+ * Roles that may change the firm's connector switches (src/lib/connector/settings.ts).
+ * Turning the case-work tools on sends client data into members' Claude or
+ * ChatGPT conversations under those providers' terms, so only an
+ * owner/admin may decide it, after acknowledging the disclosure.
+ */
+export const CONNECTOR_SETTINGS_ROLES: readonly MembershipRole[] = ["owner_admin"];
+
 const MEMBERSHIP_ROLES: readonly MembershipRole[] = ["owner_admin", "attorney", "paralegal", "read_only"];
 
 export function isMembershipRole(value: unknown): value is MembershipRole {

@@ -60,6 +60,19 @@ export const AUDIT_ACTIONS = {
   legalUpdateReviewed: "legal_update.review",
   /** An owner/admin asked for a check of every legal-update source now (after.queued is false when one was already queued or running). */
   legalUpdateCheckRequested: "legal_update.check_requested",
+  /**
+   * An owner/admin changed the firm's connector switches (case work on or off, document download links on or
+   * off); before/after hold caseWorkEnabled, allowDocumentDownloads and the acknowledged disclosureVersion.
+   */
+  connectorSettingsUpdated: "connector_settings.update",
+  /**
+   * A case-work tool of the connector (src/services/connector/) was called from Claude or ChatGPT: resource_id is
+   * the tool name; after holds the matterId (when the tool has one), the run or document id it touched, the OAuth
+   * client id the call came through and the outcome code; list_matters adds the returned matterIds (at most 50),
+   * its filters, limit and offset. Read calls are recorded too: they disclose client
+   * data to a third party. Never the arguments' text or what the tool returned.
+   */
+  connectorToolCall: "connector.tool_call",
 } as const;
 
 export type AuditAction = (typeof AUDIT_ACTIONS)[keyof typeof AUDIT_ACTIONS];
@@ -90,7 +103,9 @@ export type AuditResourceType =
   | "matter"
   | "matter_party"
   | "legal_update"
-  | "legal_update_run";
+  | "legal_update_run"
+  | "connector_settings"
+  | "connector_tool";
 
 export type AuditEvent = {
   tenantId: string;

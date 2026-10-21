@@ -1,15 +1,33 @@
-import { FIRM_IDENTITY_EDIT_ROLES, getCurrentTenant, hasRole } from "@/lib/tenant";
+import { headers } from "next/headers";
+import { CONNECTOR_SETTINGS_ROLES, FIRM_IDENTITY_EDIT_ROLES, getCurrentTenant, hasRole } from "@/lib/tenant";
 import { getFirmIdentityPageData } from "@/lib/firm-identity/service";
 import { missingFirmIdentityFields } from "@/lib/firm-identity/schema";
+import { getConnectorSettings } from "@/lib/connector/settings";
+import { listUnrecognizedConnectorClients } from "@/lib/connector/unrecognized-clients";
+import {
+  connectorClientAllowListConfigured,
+  connectorResourceUrl,
+  resolveConnectorOrigin,
+} from "@/services/connector/config";
 import { FirmIdentityForm } from "./FirmIdentityForm";
 import { AttorneyRoster } from "./AttorneyRoster";
+import { ConnectorSettings } from "./ConnectorSettings";
 
 export default async function FirmPage() {
   const { tenant, membership } = await getCurrentTenant();
   // The actions check the role too; this only hides controls the role cannot use.
   const canEdit = hasRole(membership, FIRM_IDENTITY_EDIT_ROLES);
-  const { identity, attorneys } = await getFirmIdentityPageData(tenant.id);
+  const canManageConnector = hasRole(membership, CONNECTOR_SETTINGS_ROLES);
+  const [{ identity, attorneys }, connectorSettings, unrecognizedClients] = await Promise.all([
+    getFirmIdentityPageData(tenant.id),
+    getConnectorSettings(tenant.id),
+    // Only the owner/admin, who manages the connector, sees which unrecognized clients members used.
+    canManageConnector ? listUnrecognizedConnectorClients(tenant.id) : Promise.resolve([]),
+  ]);
   const missing = missingFirmIdentityFields({ firm: identity, attorneys });
+  // Null in production until CONNECTOR_PUBLIC_ORIGIN is set (the connector itself answers 500 until then).
+  const { origin: connectorPublicOrigin } = resolveConnectorOrigin(await headers());
+  const serverUrl = connectorPublicOrigin ? connectorResourceUrl(connectorPublicOrigin) : null;
 
   return (
     <div className="mx-auto flex max-w-3xl flex-col gap-8">
@@ -37,6 +55,13 @@ export default async function FirmPage() {
 
       <FirmIdentityForm initialIdentity={identity} canEdit={canEdit} />
       <AttorneyRoster attorneys={attorneys} canEdit={canEdit} />
+      <ConnectorSettings
+        initialSettings={connectorSettings}
+        canManage={canManageConnector}
+        serverUrl={serverUrl}
+        clientAllowListConfigured={connectorClientAllowListConfigured()}
+        unrecognizedClients={unrecognizedClients}
+      />
     </div>
   );
 }

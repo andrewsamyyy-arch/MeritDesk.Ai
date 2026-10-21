@@ -289,12 +289,34 @@ const DOWNLOAD_BLOCKED_MESSAGES: Record<string, string> = {
  * pinned to the S3 object version the scan read (documents.s3_version_id),
  * so bytes written to the key after the scan are never served.
  */
-export async function getDocumentDownloadUrl(tenantId: string, documentId: string, actorUserId: string) {
+export async function getDocumentDownloadUrl(
+  tenantId: string,
+  documentId: string,
+  actorUserId: string,
+  options: {
+    /** Only a document of this matter (the connector names both). */
+    matterId?: string;
+    /**
+     * Issued to Claude or ChatGPT through the connector (src/services/connector/):
+     * the document.download or document.download_blocked entry says so
+     * (after.via "connector"), and the connector.tool_call entry is written
+     * in the same transaction.
+     */
+    connectorCall?: { tool: string; oauthClientId: string };
+  } = {}
+) {
+  const { matterId, connectorCall } = options;
   const result = await withTenantContext(tenantId, async (tx) => {
     const rows = await tx
       .select()
       .from(documents)
-      .where(and(eq(documents.id, documentId), eq(documents.tenantId, tenantId)))
+      .where(
+        and(
+          eq(documents.id, documentId),
+          eq(documents.tenantId, tenantId),
+          ...(matterId ? [eq(documents.matterId, matterId)] : [])
+        )
+      )
       .limit(1);
     const doc = rows[0];
     if (!doc) throw new Error("Document not found");
@@ -304,21 +326,35 @@ export async function getDocumentDownloadUrl(tenantId: string, documentId: strin
       resourceType: "document" as const,
       resourceId: doc.id,
     };
+    const via = connectorCall ? { via: "connector" } : {};
+    const recordConnectorCall = async (outcome: string) => {
+      if (!connectorCall) return;
+      await recordAuditEvent(tx, {
+        tenantId,
+        actorUserId,
+        action: AUDIT_ACTIONS.connectorToolCall,
+        resourceType: "connector_tool",
+        resourceId: connectorCall.tool,
+        after: { matterId: doc.matterId, documentId: doc.id, oauthClientId: connectorCall.oauthClientId, outcome },
+      });
+    };
     if (doc.malwareScanStatus !== "clean") {
       // Returned rather than thrown, so the audit row commits.
       await recordAuditEvent(tx, {
         ...auditTarget,
         action: AUDIT_ACTIONS.documentDownloadBlocked,
-        after: { matterId: doc.matterId, version: doc.version, reason: `malware_scan_${doc.malwareScanStatus}` },
+        after: { matterId: doc.matterId, version: doc.version, reason: `malware_scan_${doc.malwareScanStatus}`, ...via },
       });
+      await recordConnectorCall("download_blocked");
       return { blocked: true as const, status: doc.malwareScanStatus };
     }
     const url = await getDownloadUrl({ bucket: doc.s3Bucket, key: doc.s3Key, versionId: doc.s3VersionId });
     await recordAuditEvent(tx, {
       ...auditTarget,
       action: AUDIT_ACTIONS.documentDownloadUrlIssued,
-      after: { matterId: doc.matterId, version: doc.version, expiresInSeconds: DOWNLOAD_URL_EXPIRES_SECONDS },
+      after: { matterId: doc.matterId, version: doc.version, expiresInSeconds: DOWNLOAD_URL_EXPIRES_SECONDS, ...via },
     });
+    await recordConnectorCall("download_url_issued");
     return { blocked: false as const, url };
   });
   if (result.blocked) {

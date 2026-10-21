@@ -6,6 +6,7 @@ import { tenants, memberships } from "@/db/schema";
 import { mapClerkRole, type MembershipRole } from "@/lib/roles";
 
 export {
+  CONNECTOR_SETTINGS_ROLES,
   EDITOR_ROLES,
   FIRM_IDENTITY_EDIT_ROLES,
   PROFILE_CONFIRM_ROLES,
@@ -73,14 +74,36 @@ export async function getCurrentTenant() {
   if (!orgId) {
     throw new NoActiveTenantError("No active organization selected");
   }
+  return resolveTenantMembership(userId, orgId, orgRole);
+}
 
+/** Why resolveTenantMembership found no tenant or no membership; the message is the one getCurrentTenant has always thrown. */
+export class TenantResolutionError extends Error {
+  constructor(
+    readonly reason: "no_tenant" | "no_membership",
+    message: string
+  ) {
+    super(message);
+    this.name = "TenantResolutionError";
+  }
+}
+
+/**
+ * The lookup behind getCurrentTenant, for a Clerk identity that did not come
+ * from a browser session: the connector (src/services/connector/auth.ts)
+ * resolves the user and organization of an OAuth access token through it, so
+ * both paths apply the same rules. `orgRole` is the role Clerk gives the user
+ * in that organization now, which every requireRole decision uses.
+ */
+export async function resolveTenantMembership(userId: string, orgId: string, orgRole: string | null | undefined) {
   const tenant = await withServiceContext(async (tx) => {
     const rows = await tx.select().from(tenants).where(eq(tenants.clerkOrgId, orgId)).limit(1);
     return rows[0] ?? null;
   });
 
   if (!tenant) {
-    throw new Error(
+    throw new TenantResolutionError(
+      "no_tenant",
       `No tenant record for Clerk org ${orgId} yet. Has the org-sync webhook run for this org?`
     );
   }
@@ -95,7 +118,7 @@ export async function getCurrentTenant() {
   });
 
   if (!membershipRow) {
-    throw new Error(`User ${userId} has no membership row for tenant ${tenant.id}`);
+    throw new TenantResolutionError("no_membership", `User ${userId} has no membership row for tenant ${tenant.id}`);
   }
 
   const membership = { ...membershipRow, role: mapClerkRole(orgRole) };
