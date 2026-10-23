@@ -5,6 +5,9 @@ the firm's Claude Skills (see `skills-content/`). See `.claude/plans/` (in the
 session that built this) for the original architecture plan — this README is
 the practical "how do I actually run this" companion.
 
+**Deploying? Start with [DEPLOY.md](DEPLOY.md):** every step from this code
+to a running app that Claude and ChatGPT can connect to, in order.
+
 I (Claude) can write, type-check and build the code, but I can't create accounts, agree to
 terms, or enter payment details on your behalf — those steps below are yours.
 
