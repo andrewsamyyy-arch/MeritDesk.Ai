@@ -28,8 +28,12 @@ Use synthetic (fake) client data until the first deploy checklist is done
    and keep "Keep this code private" ticked. Or from a terminal:
    ```bash
    git remote add origin https://github.com/<you>/<repo>.git
-   git push -u origin --all
+   git push -u origin master full-skill-suite
    ```
+   Push named branches only, never `--all`: local `backup/...` branches can
+   hold material that must not leave this computer (for example the brand
+   kit photos kept in `backup/brand-kit-other-session`). GitHub Desktop's
+   Publish also pushes only the current branch.
 3. In the repository's Settings > Branches, make the main branch protected
    (require the CI check to pass) once the first push is in.
 
