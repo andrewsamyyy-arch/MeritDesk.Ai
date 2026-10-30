@@ -28,7 +28,7 @@ Use synthetic (fake) client data until the first deploy checklist is done
    and keep "Keep this code private" ticked. Or from a terminal:
    ```bash
    git remote add origin https://github.com/<you>/<repo>.git
-   git push -u origin master
+   git push -u origin main
    ```
    Push named branches only, never `--all`, so a local scratch or backup
    branch never reaches GitHub by accident. GitHub Desktop's Publish also
@@ -169,7 +169,7 @@ Details: docs/CONNECTORS.md sections 2 and 3.
 
 ## Step 11. Keep deploying
 
-All of the work is already on `master`, the only branch. From here on:
+All of the work is already on `main`, the only branch. From here on:
 push a change, let CI pass, press Deploy.
 
 Library upkeep: the 13 manual sources (Visa Bulletin monthly, country
