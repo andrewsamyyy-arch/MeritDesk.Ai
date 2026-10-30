@@ -28,7 +28,7 @@ Use synthetic (fake) client data until the first deploy checklist is done
    and keep "Keep this code private" ticked. Or from a terminal:
    ```bash
    git remote add origin https://github.com/<you>/<repo>.git
-   git push -u origin master full-skill-suite
+   git push -u origin master
    ```
    Push named branches only, never `--all`, so a local scratch or backup
    branch never reaches GitHub by accident. GitHub Desktop's Publish also
@@ -167,10 +167,10 @@ Details: docs/CONNECTORS.md sections 2 and 3.
 5. Reconnect: the case tools now appear. Then turn **DCR off** in Clerk and
    confirm both still connect.
 
-## Step 11. Merge and keep deploying
+## Step 11. Keep deploying
 
-When the checklists pass, merge the working branch into the main branch on
-GitHub. From then on: push a change, let CI pass, press Deploy.
+All of the work is already on `master`, the only branch. From here on:
+push a change, let CI pass, press Deploy.
 
 Library upkeep: the 13 manual sources (Visa Bulletin monthly, country
 reports yearly, and others) are imported on the Library page, schedule in
