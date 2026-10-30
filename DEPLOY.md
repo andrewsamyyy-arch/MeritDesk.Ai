@@ -176,6 +176,50 @@ Library upkeep: the 13 manual sources (Visa Bulletin monthly, country
 reports yearly, and others) are imported on the Library page, schedule in
 docs/LIBRARY_SOURCES.md.
 
+## Your own domain, with Cloudflare in front
+
+The app runs on Fly.io. Cloudflare holds the domain and sits in front of
+the web app: DNS, HTTPS, DDoS protection and a firewall. Cloudflare's free
+plan is enough for this. Do it before step 8 if you can, so Clerk, the
+connector and the S3 CORS rule use the final address from the start.
+
+1. In Cloudflare (Account home, "Add a domain"), add your domain and move
+   its nameservers to the two Cloudflare names, at your registrar. Wait
+   until Cloudflare shows the domain as active.
+2. Choose the app's address, for example `app.<your-domain>`, and ask Fly
+   for its certificate:
+   ```bash
+   fly certs add app.<your-domain> -a <web-app-name>
+   ```
+   Fly prints the DNS records to create. Create them in Cloudflare under
+   DNS > Records: the `app` record pointing at the web app with the proxy
+   ON (orange cloud), and the `_acme-challenge` record exactly as printed
+   with the proxy OFF (DNS only). Then run
+   `fly certs check app.<your-domain> -a <web-app-name>` until the
+   certificate shows as issued.
+3. Cloudflare > SSL/TLS > Overview: set the encryption mode to
+   **Full (strict)**. With any weaker mode the app's HTTPS redirect loops.
+4. Let Claude, ChatGPT and Clerk through. They call `/api/mcp`,
+   `/.well-known/` and `/api/webhooks/clerk` from servers, not browsers,
+   and a bot challenge breaks them. Cloudflare > Security > Security rules:
+   add a custom rule with action **Skip** (skipping Bot Fight Mode and the
+   managed challenges) for requests whose URI path starts with `/api/` or
+   `/.well-known/`. Leave Bot Fight Mode off until that rule exists.
+5. Tell the app it is behind Cloudflare, so its rate limits see the real
+   client address instead of Cloudflare's:
+   ```bash
+   fly secrets set -a <web-app-name> TRUST_CF_CONNECTING_IP=true
+   ```
+   Set this only while every request reaches Fly through Cloudflare.
+6. Use the final address everywhere: `CONNECTOR_PUBLIC_ORIGIN=https://app.<your-domain>`,
+   Clerk's webhook endpoint and allowed origins, and the S3 CORS rule. The
+   Firm page shows the connector address from `CONNECTOR_PUBLIC_ORIGIN`.
+7. One limit to know: on the free and Pro plans Cloudflare drops any
+   request it has held open for more than 100 seconds (error 524). The app
+   queues long work, so pages answer quickly; the exception is the
+   Library's manual import, which parses the uploaded file during the
+   request. Import one file at a time.
+
 ---
 
 ## Where everything is

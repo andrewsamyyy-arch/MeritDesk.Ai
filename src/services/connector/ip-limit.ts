@@ -20,6 +20,12 @@
 // last X-Forwarded-For entry (the one the nearest proxy added). Without a
 // proxy in front, X-Forwarded-For is the caller's to write, and every
 // request without either header shares one bucket.
+//
+// With Cloudflare proxying the domain, Fly sees Cloudflare's edge as the
+// client, so every caller would share a handful of buckets. Cloudflare puts
+// the real address in CF-Connecting-IP; TRUST_CF_CONNECTING_IP=true makes it
+// win. Set it only while all traffic reaches Fly through Cloudflare: a
+// request straight to the Fly hostname could write that header itself.
 
 const DEFAULT_REQUESTS_PER_MINUTE = 600;
 const DEFAULT_FAILURES_PER_MINUTE = 30;
@@ -71,6 +77,10 @@ const failures = new MemoryBuckets(() => perMinute("CONNECTOR_IP_AUTH_FAILURES_P
 
 /** The caller's IP as the proxy in front of the app reports it. */
 export function connectorClientIp(request: Request): string {
+  if (process.env.TRUST_CF_CONNECTING_IP === "true") {
+    const cf = request.headers.get("cf-connecting-ip")?.trim();
+    if (cf) return cf;
+  }
   const fly = request.headers.get("fly-client-ip")?.trim();
   if (fly) return fly;
   const forwarded = request.headers.get("x-forwarded-for")?.split(",").map((s) => s.trim()).filter(Boolean);
