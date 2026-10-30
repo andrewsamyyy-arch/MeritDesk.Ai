@@ -6,7 +6,7 @@ import { firmCreationAttempts, stripeWebhookEvents, tenants } from "@/db/schema"
 import { AUDIT_ACTIONS, SYSTEM_ACTORS, recordAuditEvent } from "@/lib/audit/service";
 import { sentEmailKeys, sentKey } from "@/lib/email/send-log";
 import { describeErrorForLog } from "@/lib/errors/safe-error";
-import { listOrganizationMembers, type ClerkMember } from "@/lib/tenants/clerk-members";
+import { listOrganizationMembers, type ClerkOrgMember } from "@/lib/tenants/clerk-members";
 import { replaceMemberships } from "@/lib/tenants/provision";
 import { enqueueBillingEmail, type BillingEmailJobData } from "@/services/queue/billing-jobs";
 import {
@@ -37,8 +37,9 @@ import { applySubscription } from "./subscription-sync";
 //    with proration (one firm, one subscription), and a live one the app
 //    did not know of is adopted,
 // 2. reconciles the firm's memberships with Clerk's membership list (rows
-//    added and removed), so seats and recipients follow the real members
-//    even when a Clerk webhook was missed,
+//    added and removed; an Admin's row owner_admin, a Member's row keeping
+//    the app role the firm gave them), so seats and recipients follow the
+//    real members even when a Clerk webhook was missed,
 // 3. records the lock when a free month or subscription has ended
 //    (billing.locked) and the unlock when it is over,
 // 4. queues the reminders that are due today: the trial's last week and
@@ -158,8 +159,8 @@ export type DailyStripeDeps = {
 };
 
 export type DailyClerkDeps = {
-  /** The organization's members as Clerk has them, or null when the list could not be read whole. */
-  listMembers: (clerkOrgId: string) => Promise<ClerkMember[] | null>;
+  /** The organization's members as Clerk has them (user id and Clerk role are what the job uses), or null when the list could not be read whole. */
+  listMembers: (clerkOrgId: string) => Promise<Pick<ClerkOrgMember, "userId" | "clerkRole">[] | null>;
 };
 
 type DailyDeps = {

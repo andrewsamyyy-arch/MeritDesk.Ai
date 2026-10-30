@@ -51,7 +51,7 @@ Details: README section 1.
 | Service | What to create | You will need |
 |---|---|---|
 | Neon | A project, then the runtime database role (README "Database roles") | Pooled and direct connection strings for the runtime role, and the owner's connection string |
-| Clerk | An application with Organizations on, the roles `org:owner_admin`, `org:attorney`, `org:paralegal`, `org:read_only`, and `org:owner_admin` set as the creator role | Publishable key, secret key (webhook secret comes in step 8) |
+| Clerk | An application with Organizations on; keep its two default roles (Admin, Member) and create no custom role (README "Clerk") | Publishable key, secret key (webhook secret comes in step 8) |
 | AWS | An S3 bucket with versioning and default encryption, CORS for the web app's address, and an IAM user limited to that bucket (SES comes in step 10) | Region, access key id, secret key, bucket name |
 | Anthropic | An API key at console.anthropic.com; apply for Zero Data Retention before real client data | API key |
 | Stripe | An account at stripe.com (step 9 sets it up; test mode needs no activation) | Secret key (`sk_test_` first) |
@@ -156,13 +156,15 @@ migrations and the seeded skills.
    free month once per person (README "Trial, billing and emails"); with
    the switch on, Clerk's own components would let a user create
    organizations without those checks and start a new free month each
-   time. On the Roles & Permissions page, give the creator role
-   (`org:owner_admin`) only the system permissions Clerk requires of a
-   creator role, which include Delete organization: when an owner does
-   delete the organization in Clerk, the app marks the firm deleted,
-   cancels its Stripe subscription at once with proration and makes the
-   firm unreachable, and only the operator can bring it back, by hand.
-   Do not add `org:sys_profile:delete` to any other role.
+   time. On the Roles & Permissions page, leave the two default roles as
+   they are: Admin (`org:admin`, the app's owner/admin and the creator
+   role) and Member (`org:member`, whose app role is set on the Firm
+   page); create no custom role (README "Clerk"). Only Admin has Delete
+   organization: when an owner does delete the organization in Clerk, the
+   app marks the firm deleted, cancels its Stripe subscription at once with
+   proration and makes the firm unreachable, and only the operator can
+   bring it back, by hand. Do not add `org:sys_profile:delete` to the
+   Member role.
 4. Open the app and sign up. The app asks for the firm's name, creates the
    firm (you become its owner), starts its free month and lands you on the
    Connect page. Firms created in the Clerk dashboard instead get their
@@ -278,8 +280,11 @@ keys the apps already have.
 2. **Firm** page: letterhead, attorneys (bar and EOIR numbers), signatures,
    and the connector's case-work switch.
 3. **Practice profile**: fill it in and confirm it.
-4. Invite staff with the right roles (each member is one seat once the firm
-   subscribes).
+4. Invite staff from the firm menu at the top (Manage organization,
+   Members) as Members, or as Admins for other owners; then set each
+   member's role (attorney, paralegal or read-only) in the Members section
+   of the Firm page. A new member is read-only until then. Each member is
+   one seat once the firm subscribes.
 5. Run the first deploy checklists with fake data: README section 5 (app,
    including "Billing and emails") and section 6 (library).
 

@@ -126,7 +126,8 @@ export default async function BillingPage({ searchParams }: PageProps<"/billing"
         </dl>
         <p className="text-xs text-black/60 dark:text-white/60">
           Seats follow the firm&apos;s members: inviting a member adds a seat and removing one removes it, prorated by
-          Stripe on the next invoice. Members are managed in the organization settings (the firm menu at the top).
+          Stripe on the next invoice. Members are invited and removed in the organization settings (the firm menu at the
+          top); their roles are set on the Firm page.
         </p>
       </section>
 

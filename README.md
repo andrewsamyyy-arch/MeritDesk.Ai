@@ -83,44 +83,71 @@ pg_roles WHERE rolname = current_user;` (both false).
 
 1. Create an app at dashboard.clerk.com.
 2. Enable **Organizations** (Configure → Organizations).
-3. Add custom roles under Organizations → Roles — create exactly these four,
-   matching what `src/app/api/webhooks/clerk/route.ts` expects:
-   - `org:owner_admin`
-   - `org:attorney`
-   - `org:paralegal`
-   - `org:read_only`
+3. Roles. Leave Clerk's two default organization roles as they are and
+   create no custom role: custom roles need Clerk's paid B2B add-on in
+   production, and the app does not use them. Clerk's **Admin**
+   (`org:admin`) is the app's owner/admin; every other member is Clerk's
+   **Member** (`org:member`), and their role in the app (attorney,
+   paralegal or read-only) is kept by the app itself, in
+   `memberships.role`, and set by an owner/admin in the Members section of
+   the Firm page (`src/lib/tenants/members.ts`, `src/lib/tenants/membership.ts`;
+   audited as `membership.role_changed`). A new member starts as read-only.
+   On the Roles & Permissions page, leave the **creator role** at its
+   default, `org:admin`, and the default role for invitations at
+   `org:member`. Delete organization stays with the Admin role only
+   (Clerk's default); do not give the Member role `org:sys_profile:delete`.
+   If an owner does delete the organization in Clerk, the app marks the
+   firm deleted, cancels its Stripe subscription at once with proration and
+   makes the firm unreachable; its rows stay, and only the operator can
+   bring it back, by hand ("Trial, billing and emails", "Firm deletion").
 
-   What each role may do is enforced in every Server Action
-   (`requireRole` in `src/lib/tenant.ts`), with the role read from the
-   user's Clerk session on each request, so a role change in Clerk applies
-   as soon as the user's session token carries it, whatever the webhook
-   below does: owner/admin, attorney and
-   paralegal may create matters, clients and parties, edit matter details,
-   upload and rescan documents, run and retry skills, and draft the
-   practice profile; only owner/admin and attorney may confirm a practice
-   profile version (it becomes part of every later skill run's prompt),
-   edit the firm identity on the Firm page (letterhead, attorney roster,
-   signature images) and mark legal updates reviewed; only owner/admin may
-   start a legal-update check outside the daily schedule. `read_only` may
-   open pages and download clean documents, nothing else. Any other Clerk role,
-   including Clerk's default `org:member`, is treated as `read_only`, so give
-   new members one of the four roles above. A skill run records the role of
-   the user who queued it, and only runs queued by an owner/admin or attorney
-   put a stored signature image on a generated document (see "Firm
-   identity").
+   How a request gets its role (`resolveAppRole` in `src/lib/roles.ts`,
+   used by `getCurrentTenant` in `src/lib/tenant.ts`, the connector's
+   `clerk-auth.ts` and the worker's membership reconciliation): the user's
+   Clerk membership is verified first (the organization exists as a tenant
+   and the user is a member of it); a Clerk Admin is `owner_admin`
+   whatever the membership row says; a Clerk Member has the role stored on
+   their membership row, or `read_only` when the row is missing (Clerk is
+   asked live, and the row is created) or still says `owner_admin` (a
+   demotion the sync has not written yet). So making or unmaking an
+   owner/admin happens in Clerk's organization settings (the firm menu at
+   the top, Manage organization, Members) and applies as soon as the
+   user's session token carries it; giving an attorney or paralegal role
+   happens on the Firm page and applies on the member's next request (the
+   connector reads it on every call too). Nothing reads a custom Clerk
+   role, and a stored `owner_admin` alone never makes anyone an
+   owner/admin. The org-sync webhook (step 5) and the daily job keep the
+   rows in step: an Admin's row becomes `owner_admin`, a Member's row keeps
+   the role the firm gave them (or becomes `read_only` after a demotion
+   from Admin).
 
-   On the same Roles & Permissions page, set `org:owner_admin` as the
-   **creator role** (the role's three-dot menu, "Set as creator role") and
-   give it the system permissions Clerk requires of a creator role (manage
-   members, read members, delete organization) and no more. Clerk insists
-   on Delete organization for the creator role; do not give
-   `org:sys_profile:delete` to any other role. If an owner does delete the
-   organization in Clerk, the app marks the firm deleted, cancels its Stripe
-   subscription at once with proration and makes the firm unreachable; its
-   rows stay, and only the operator can bring it back, by hand ("Trial,
-   billing and emails", "Firm deletion"). A firm created in the app's own
-   Create firm form gets its creator the `org:owner_admin` role through the
-   Backend API whatever this setting says.
+   What each role may do is enforced in every Server Action (`requireRole`
+   in `src/lib/tenant.ts`): owner/admin, attorney and paralegal may create
+   matters, clients and parties, edit matter details, upload and rescan
+   documents, run and retry skills, and draft the practice profile; only
+   owner/admin and attorney may confirm a practice profile version (it
+   becomes part of every later skill run's prompt), edit the firm identity
+   on the Firm page (letterhead, attorney roster, signature images) and
+   mark legal updates reviewed; only owner/admin may start a legal-update
+   check outside the daily schedule, change the connector switches,
+   subscribe the firm and set members' roles. `read_only` may open pages
+   and download clean documents, nothing else. A skill run records the role
+   of the user who queued it, and only runs queued by an owner/admin or
+   attorney put a stored signature image on a generated document (see
+   "Firm identity").
+
+   **An instance that still has the four custom roles** of an earlier
+   version (`org:owner_admin`, `org:attorney`, `org:paralegal`,
+   `org:read_only`): deploy this version first, then in Clerk, in each
+   organization's Members tab, change every `org:owner_admin` member to
+   Admin and everyone else to Member (a member's stored app role is kept,
+   so attorneys and paralegals stay what they were; anyone who was
+   `org:member` is read-only until an owner/admin sets their role on the
+   Firm page), set the creator role back to `org:admin`, and delete the
+   four custom roles. Until an owner's Clerk role is Admin they are
+   read-only in the app, so change the owners first. Migration
+   `0016_members_default_role.sql` sets the column's default to
+   `read_only`; no row changes.
 
    Under Configure > Organizations, turn **Allow user-created
    organizations** off (or, failing that, set the organization limit to a
@@ -472,6 +499,7 @@ the change it records, through `recordAuditEvent` in
 | `billing.locked` / `billing.unlocked` | the firm became locked (`after.reason`: `trial_ended`, `no_trial`, `subscription_canceled`, `subscription_unpaid`, `subscription_paused`, `grace_ended`) or regained access | `system:stripe-webhook`, `system:billing-daily`, `system:org-sync`, `system:billing-cli` or the creating user |
 | `billing.complimentary_set` | the operator gave the firm complimentary access or took it away with `npm run billing:comp` (`after.complimentary`, `after.operator`) | `system:billing-cli` |
 | `tenant.deleted` | the firm's Clerk organization was deleted; the tenant is marked deleted (`after.clerkOrgId`, `after.hadSubscription`, `after.subscriptionId`) | `system:org-sync` |
+| `membership.role_changed` | an owner/admin set a member's app role in the Members section of the Firm page (`resource_id` is the membership row; `before.role` as it resolved for the member, null for a member with no row yet; `after.role`, `after.userId`) | the user |
 
 Every row has the tenant, the actor (a Clerk user id, or a `system:` id for
 what the app does itself, with the user the run was for in
@@ -1093,10 +1121,11 @@ In short:
   (`practice:connector` by default) and the firm chosen on Clerk's consent
   screen (`org_id`, from the `user:org:read` scope; required, no fallback).
   User and firm resolve to tenant, membership and role through
-  `resolveTenantMembership`, as `getCurrentTenant` does; the role is Clerk's
-  current one (cached 60 seconds for reads, read fresh for `run_skill` and
-  download links); banned or locked users are refused. Organizations not
-  synced as tenants are refused.
+  `resolveTenantMembership`, as `getCurrentTenant` does; owner/admin follows
+  Clerk's current Admin role (cached 60 seconds for reads, read fresh for
+  `run_skill` and download links), every other role is the member's row in
+  the database, read on every call; banned or locked users are refused.
+  Organizations not synced as tenants are refused.
 - **Safety:** zod-validated inputs, results framed as quoted data and capped
   at 100,000 characters, an in-memory per-IP limit before authentication,
   Postgres token-bucket rate limits per member and per firm
@@ -1151,9 +1180,10 @@ and `deleted_at`, and the billing columns named below.
   belongs to a firm (in the app's rows or in Clerk) and a user who has
   tried 3 times in the last day (`firm_creation_attempts`,
   `FIRM_CREATION_DAILY_LIMIT`); then the organization is created in Clerk
-  through the Backend API with the user as creator, the user's role is set
-  to `org:owner_admin`, and the tenant (with `created_by_user_id`), its
-  membership and its billing row are written at once, so nothing waits for
+  through the Backend API with the user as creator (who gets Clerk's
+  creator role, Admin, the app's owner/admin), and the tenant (with
+  `created_by_user_id`), its membership (`owner_admin`) and its billing row
+  are written at once, so nothing waits for
   the org-sync webhook (which then finds the rows). The browser makes the
   firm active in the session and lands on `/connect`. In Clerk, "Allow
   user-created organizations" is **off** ("Clerk" above), so this form is
@@ -1270,7 +1300,8 @@ and `deleted_at`, and the billing columns named below.
   default) and `seats` stored; the Stripe webhook does the same when a
   subscription event's quantity differs from the member count; and the
   daily job first brings the firm's membership rows in step with Clerk's
-  organization membership list (rows added, roles updated, rows removed;
+  organization membership list (rows added and removed; an Admin's row
+  `owner_admin`, a Member's row keeping the app role the firm gave them;
   skipped when the list cannot be read whole or is empty) and then sets
   the seats for every subscribed firm, so a missed delivery is made good
   within a day.
@@ -1281,8 +1312,8 @@ and `deleted_at`, and the billing columns named below.
   proration (`billing.subscription_canceled`, reason `organization_deleted`,
   and `tenant.deleted`), and from then on `getCurrentTenant`, the connector,
   the daily job and the emails all skip the firm. Nothing restores a
-  deleted firm but the operator, by hand. Do not give the creator role
-  `org:sys_profile:delete` beyond what Clerk requires ("Clerk" above).
+  deleted firm but the operator, by hand. Only Clerk's Admin role has
+  Delete organization; do not give it to the Member role ("Clerk" above).
 - **Emails** (`src/lib/email/`, plain text plus a simple HTML copy, no
   special characters) go to the firm's owner/admin members, at their
   **verified** addresses only (the primary when it is verified, else the
@@ -1638,8 +1669,13 @@ figures in `fly.worker.toml` are estimates until the load items are done.
 **Sign-up, roles and the matter page**
 
 - [ ] Signing up and creating the organization creates the tenant and the
-  membership (the Clerk webhook). Changing a member's role in Clerk takes
-  effect once their Clerk session token refreshes, whatever the webhook does.
+  membership (the Clerk webhook). Making a member an Admin in Clerk, or a
+  Member again, takes effect once their Clerk session token refreshes,
+  whatever the webhook does. A role set in the Members section of the Firm
+  page takes effect on the member's next request, and `audit_logs` gets a
+  `membership.role_changed` row with the role before and after; the section
+  refuses to change an owner/admin's role and shows the Owner/admin badge
+  for every Clerk Admin.
 - [ ] **Production build.** A `read_only` user forcing a run gets the role
   message from `triggerSkillRunAction`'s `{ok:false}` result, not the
   redacted production error.
@@ -1673,8 +1709,8 @@ figures in `fly.worker.toml` are estimates until the load items are done.
 **Billing and emails** (in Stripe test mode, with a test card)
 
 - [ ] **Signup.** A new user signs up, creates a firm from the Create firm
-  form, lands on `/connect`, and the Clerk dashboard shows them as
-  `org:owner_admin`; `tenant_billing` has the firm's row with
+  form, lands on `/connect`, and the Clerk dashboard shows them as Admin
+  (`org:admin`); `tenant_billing` has the firm's row with
   `trial_ends_at` 30 days out and `audit_logs` has `billing.trial_started`.
   The welcome email arrives (or, without `SES_FROM_ADDRESS`, the worker logs
   that it skipped it).
@@ -1883,10 +1919,12 @@ figures in `fly.worker.toml` are estimates until the load items are done.
   names firm B; nothing of firm A is listed. For this member, a token without
   a firm (an opaque token, or a client that did not get `user:org:read`) is
   refused with the reconnect message.
-- [ ] **Role change and removal.** Demote an attorney to `org:read_only` in
-  Clerk: within a minute `run_skill` disappears from a fresh tool list and is
-  refused. Remove the member from the organization: the next call is refused
-  with 403.
+- [ ] **Role change and removal.** Set an attorney to read-only in the
+  Members section of the Firm page: `run_skill` disappears from the next
+  tool list and is refused. Change an Admin to Member in Clerk: within a
+  minute `get_connection_info` shows the member's stored role instead of
+  owner/admin. Remove the member from the organization: the next call is
+  refused with 403.
 - [ ] **Downloads.** Off: no `get_document_download_link`. On: absent for
   a `read_only` member; for an editor Claude asks for confirmation; a clean
   document gives a 5-minute link (`document.download` with `after.via:

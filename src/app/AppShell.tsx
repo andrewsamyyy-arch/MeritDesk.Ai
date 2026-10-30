@@ -145,7 +145,7 @@ function RepairTenantPanel({ reason }: { reason: "no_tenant" | "no_membership" }
       <p className="text-sm text-black/70 dark:text-white/70">
         {reason === "no_tenant"
           ? "This firm exists at the sign-in service but is not set up in the app yet (its sync has not arrived). Set it up now."
-          : "Your membership in this firm is not set up in the app yet (its sync has not arrived). Set it up now."}
+          : "The sign-in service does not list you as a member of this firm any more. If you were just added again, set it up now; otherwise reload the page and choose another firm."}
       </p>
       <RepairTenantButton />
     </div>

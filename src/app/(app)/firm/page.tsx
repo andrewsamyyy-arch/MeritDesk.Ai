@@ -1,10 +1,11 @@
 import Link from "next/link";
 import { headers } from "next/headers";
-import { CONNECTOR_SETTINGS_ROLES, FIRM_IDENTITY_EDIT_ROLES, getCurrentTenant, hasRole } from "@/lib/tenant";
+import { CONNECTOR_SETTINGS_ROLES, FIRM_IDENTITY_EDIT_ROLES, MEMBERS_MANAGE_ROLES, getCurrentTenant, hasRole } from "@/lib/tenant";
 import { getFirmIdentityPageData } from "@/lib/firm-identity/service";
 import { missingFirmIdentityFields } from "@/lib/firm-identity/schema";
 import { getConnectorSettings } from "@/lib/connector/settings";
 import { listUnrecognizedConnectorClients } from "@/lib/connector/unrecognized-clients";
+import { listFirmMembers } from "@/lib/tenants/members";
 import {
   connectorClientAllowListConfigured,
   connectorResourceUrl,
@@ -13,17 +14,20 @@ import {
 import { FirmIdentityForm } from "./FirmIdentityForm";
 import { AttorneyRoster } from "./AttorneyRoster";
 import { ConnectorSettings } from "./ConnectorSettings";
+import { MembersList } from "./MembersList";
 
 export default async function FirmPage() {
-  const { tenant, membership } = await getCurrentTenant();
+  const { tenant, membership, userId } = await getCurrentTenant();
   // The actions check the role too; this only hides controls the role cannot use.
   const canEdit = hasRole(membership, FIRM_IDENTITY_EDIT_ROLES);
   const canManageConnector = hasRole(membership, CONNECTOR_SETTINGS_ROLES);
-  const [{ identity, attorneys }, connectorSettings, unrecognizedClients] = await Promise.all([
+  const canManageMembers = hasRole(membership, MEMBERS_MANAGE_ROLES);
+  const [{ identity, attorneys }, connectorSettings, unrecognizedClients, members] = await Promise.all([
     getFirmIdentityPageData(tenant.id),
     getConnectorSettings(tenant.id),
     // Only the owner/admin, who manages the connector, sees which unrecognized clients members used.
     canManageConnector ? listUnrecognizedConnectorClients(tenant.id) : Promise.resolve([]),
+    listFirmMembers(tenant),
   ]);
   const missing = missingFirmIdentityFields({ firm: identity, attorneys });
   // Null in production until CONNECTOR_PUBLIC_ORIGIN is set (the connector itself answers 500 until then).
@@ -56,6 +60,7 @@ export default async function FirmPage() {
 
       <FirmIdentityForm initialIdentity={identity} canEdit={canEdit} />
       <AttorneyRoster attorneys={attorneys} canEdit={canEdit} />
+      <MembersList members={members} canManage={canManageMembers} currentUserId={userId} />
       <p className="text-sm text-black/70 dark:text-white/70">
         Adding the connector to Claude or ChatGPT, step by step, is on the{" "}
         <Link href="/connect" className="underline">

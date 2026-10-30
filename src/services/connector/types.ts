@@ -28,7 +28,7 @@ export type ConnectorIdentity = {
   scopes: string[];
   tenantId: string;
   tenantName: string;
-  /** The user's role in the firm now, from Clerk, as requireRole reads it in the web app. */
+  /** The user's role in the firm now, as requireRole reads it in the web app: owner_admin for Clerk's Admin, else the app role stored for the member. */
   role: MembershipRole;
 };
 

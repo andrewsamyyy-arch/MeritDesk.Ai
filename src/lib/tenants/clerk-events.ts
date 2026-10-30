@@ -8,19 +8,22 @@ import { syncSeatsQuietly } from "@/lib/billing/seats";
 import { lockTenantBilling, readTenantBilling, reconcileLock } from "@/lib/billing/store";
 import { getStripe, isStripeConfigured } from "@/lib/billing/stripe";
 import { describeErrorForLog } from "@/lib/errors/safe-error";
-import { mapClerkRole } from "@/lib/roles";
-import { markTenantDeleted, queueWelcomeEmail, removeMembership, upsertMembership, upsertTenantFromOrganization } from "./provision";
+import { markTenantDeleted, queueWelcomeEmail, removeMembership, upsertMembershipFromClerk, upsertTenantFromOrganization } from "./provision";
 
 // What the Clerk webhook (src/app/api/webhooks/clerk/route.ts) does with a
 // verified event, apart from the route's own plumbing, so the check script
 // can run it against PGlite with constructed events (ClerkEventDeps).
 //
-// Keeps tenants and memberships in step with Clerk. memberships.role is a
-// copy for the record: authorization reads the role from the user's Clerk
-// session on every request (getCurrentTenant in src/lib/tenant.ts), so a
-// delivery that fails, is retried late or arrives out of order cannot leave
-// anyone with a role Clerk no longer gives them. What this decides is
-// whether a membership row exists at all.
+// Keeps tenants and memberships in step with Clerk. A membership event
+// carries Clerk's role, one of its two default roles: an Admin's row is
+// owner_admin; a Member's row keeps the app role the firm gave them on the
+// Firm page (attorney, paralegal or read_only) and is read_only when it is
+// new or was owner_admin (a demotion). Authorization never trusts a stored
+// owner_admin on its own: every request also needs Clerk's live Admin role
+// (src/lib/roles.ts, resolveAppRole), so a delivery that fails, is retried
+// late or arrives out of order cannot leave anyone an owner/admin Clerk no
+// longer makes one. What this decides is whether a row exists and, for a
+// Member, nothing about the app role the firm chose.
 //
 // A new organization gets its tenant and its billing row here
 // (src/lib/tenants/provision.ts) unless the create-firm action already
@@ -83,7 +86,7 @@ export async function applyClerkEvent(evt: ClerkWebhookEvent, deps: ClerkEventDe
           console.error(`[tenants] organizationMembership event for ${tenant ? "deleted" : "unknown"} org ${data.organization.id}; ignoring`);
           return null;
         }
-        await upsertMembership(tx, tenant.id, data.public_user_data.user_id, mapClerkRole(data.role));
+        await upsertMembershipFromClerk(tx, tenant.id, data.public_user_data.user_id, data.role);
         return tenant.id;
       });
       if (!tenantId) return "ignored";

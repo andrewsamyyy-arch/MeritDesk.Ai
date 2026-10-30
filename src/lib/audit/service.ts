@@ -103,6 +103,12 @@ export const AUDIT_ACTIONS = {
   billingComplimentarySet: "billing.complimentary_set",
   /** The firm's Clerk organization was deleted: the tenant is marked deleted (after.hadSubscription). */
   tenantDeleted: "tenant.deleted",
+  /**
+   * An owner/admin set a member's app role on the Firm page (resource_id is the membership row): before.role is the
+   * role as it resolved for the member (null for a member with no row yet), after.role the new one, after.userId
+   * the member's Clerk user id. Owner/admin is Clerk's Admin role and is never set here.
+   */
+  membershipRoleChanged: "membership.role_changed",
 } as const;
 
 export type AuditAction = (typeof AUDIT_ACTIONS)[keyof typeof AUDIT_ACTIONS];
@@ -145,7 +151,8 @@ export type AuditResourceType =
   | "connector_settings"
   | "connector_tool"
   | "billing"
-  | "tenant";
+  | "tenant"
+  | "membership";
 
 export type AuditEvent = {
   tenantId: string;

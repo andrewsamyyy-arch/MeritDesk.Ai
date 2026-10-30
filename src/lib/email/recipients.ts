@@ -1,19 +1,20 @@
 import "server-only";
 import { createClerkClient } from "@clerk/backend";
 import { describeErrorForLog } from "@/lib/errors/safe-error";
+import { CLERK_ADMIN_ROLE } from "@/lib/roles";
 
-// Who a firm's emails go to: its owner/admin members, with a verified
-// email address read from Clerk at send time (users.getUser) and never
-// stored beyond the count in email_sends. Only addresses Clerk has
-// verified are used (the primary one when it is verified, else the first
-// verified one): an unverified address is one someone merely typed, and
-// billing mail must not go to it. @clerk/backend's createClerkClient rather
-// than @clerk/nextjs/server: the worker sends these outside any Next.js
-// request (and @clerk/nextjs/server pulls in Next's client-side navigation
-// module, which does not load under the worker's react-server condition),
-// so it needs CLERK_SECRET_KEY like the web app (DEPLOY.md step 6).
+// Who a firm's emails go to: its owner/admin members (the organization's
+// Admins at Clerk, its default org:admin role), with a verified email
+// address read from Clerk at send time (users.getUser) and never stored
+// beyond the count in email_sends. Only addresses Clerk has verified are
+// used (the primary one when it is verified, else the first verified one):
+// an unverified address is one someone merely typed, and billing mail must
+// not go to it. @clerk/backend's createClerkClient rather than
+// @clerk/nextjs/server: the worker sends these outside any Next.js request
+// (and @clerk/nextjs/server pulls in Next's client-side navigation module,
+// which does not load under the worker's react-server condition), so it
+// needs CLERK_SECRET_KEY like the web app (DEPLOY.md step 6).
 
-const OWNER_ADMIN_ROLE = "org:owner_admin";
 const MAX_RECIPIENTS = 20;
 
 function backendClient() {
@@ -41,7 +42,7 @@ export async function ownerAdminEmails(clerkOrgId: string): Promise<string[]> {
   const client = backendClient();
   const memberships = await client.organizations.getOrganizationMembershipList({
     organizationId: clerkOrgId,
-    role: [OWNER_ADMIN_ROLE],
+    role: [CLERK_ADMIN_ROLE],
     limit: MAX_RECIPIENTS,
   });
   const addresses: string[] = [];

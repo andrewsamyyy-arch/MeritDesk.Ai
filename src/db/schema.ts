@@ -100,7 +100,12 @@ export const memberships = pgTable("memberships", {
   id: uuid("id").primaryKey().defaultRandom(),
   tenantId: uuid("tenant_id").notNull().references(() => tenants.id, { onDelete: "cascade" }),
   userId: text("user_id").notNull(), // Clerk user id
-  role: membershipRoleEnum("role").notNull().default("paralegal"),
+  // The app role (src/lib/roles.ts). owner_admin mirrors Clerk's Admin role
+  // and is written by the org sync; attorney, paralegal and read_only are
+  // set by an owner/admin on the Firm page, and a new member starts as
+  // read_only (migration 0016). A stored owner_admin counts only while
+  // Clerk's live role is Admin (resolveAppRole).
+  role: membershipRoleEnum("role").notNull().default("read_only"),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
 }, (t) => ({
   tenantUserIdx: uniqueIndex("memberships_tenant_user_idx").on(t.tenantId, t.userId),

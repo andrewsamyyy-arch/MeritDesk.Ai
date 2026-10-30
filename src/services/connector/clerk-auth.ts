@@ -21,12 +21,16 @@ import { ConnectorAuthError, type ConnectorAuthenticator, type ConnectorIdentity
 // 4. Clerk's Backend API is asked whether the token was revoked (cached per
 //    token for REVOCATION_CACHE_MS; see tokenRevoked for what is known).
 // 5. The user must not be banned or locked at Clerk, and must still belong
-//    to the token's organization; the role is the current one at Clerk,
-//    never a value from the token. Both are read through Clerk's Backend API
-//    and cached for MEMBER_CACHE_MS, so a ban, removal or role change takes
-//    effect within a minute (at once for the tools that ask for `fresh`).
+//    to the token's organization; the Clerk role (Admin or Member) is the
+//    current one at Clerk, never a value from the token. Both are read
+//    through Clerk's Backend API and cached for MEMBER_CACHE_MS, so a ban, a
+//    removal or a change between Admin and Member takes effect within a
+//    minute (at once for the tools that ask for `fresh`).
 // 6. The user and organization resolve to a tenant and membership exactly as
-//    a browser session does (resolveTenantMembership in src/lib/tenant.ts).
+//    a browser session does (resolveTenantMembership in src/lib/tenant.ts):
+//    a Clerk Admin is owner_admin; a Member has the app role stored on
+//    their membership row, read from the database on every request, so a
+//    role an owner/admin sets on the Firm page applies at once.
 //
 // Which OAuth client the token was issued to is checked against the
 // platform's allow list (./config.ts) and reported as clientAllowed; an

@@ -5,7 +5,7 @@ import { firmCreationAttempts, memberships, tenants } from "@/db/schema";
 import { appOrigin, billingUrl, connectUrl, DAY_MS, FIRM_CREATION_DAILY_LIMIT } from "@/lib/billing/config";
 import { startBilling } from "@/lib/billing/store";
 import { describeErrorForLog } from "@/lib/errors/safe-error";
-import type { MembershipRole } from "@/lib/roles";
+import { DEFAULT_MEMBER_ROLE, isClerkAdmin, resolveAppRole, type MembershipRole } from "@/lib/roles";
 import { MCP_ENDPOINT_PATH } from "@/services/connector/config";
 import { enqueueBillingEmail } from "@/services/queue/billing-jobs";
 
@@ -68,12 +68,51 @@ export async function upsertTenantFromOrganization(tx: typeof db, org: Organizat
   return { tenant, created: true, trialGranted: billing.trialGranted };
 }
 
-/** Inserts the membership row, or updates the stored role of one that exists. */
+export type MembershipRow = typeof memberships.$inferSelect;
+
+/** Inserts the membership row with the given app role, or sets the stored role of one that exists. */
 export async function upsertMembership(tx: typeof db, tenantId: string, userId: string, role: MembershipRole): Promise<void> {
   await tx
     .insert(memberships)
     .values({ tenantId, userId, role })
     .onConflictDoUpdate({ target: [memberships.tenantId, memberships.userId], set: { role } });
+}
+
+/**
+ * Writes the membership row for a Clerk membership as the org sync sees it
+ * (the webhook's organizationMembership.created and .updated, the repair
+ * action, a request that finds no row yet): Clerk's Admin is owner_admin; a
+ * Member keeps the app role the firm gave them (attorney, paralegal or
+ * read_only) and gets read_only when the row is new or still says
+ * owner_admin (a demotion). One INSERT ... ON CONFLICT DO UPDATE, decided
+ * against the row as it is at that moment, so a concurrent writer cannot
+ * lose the stored role. Returns the row as written.
+ */
+export async function upsertMembershipFromClerk(tx: typeof db, tenantId: string, userId: string, clerkRole: string | null | undefined): Promise<MembershipRow> {
+  const admin = isClerkAdmin(clerkRole);
+  const [row] = await tx
+    .insert(memberships)
+    .values({ tenantId, userId, role: admin ? "owner_admin" : DEFAULT_MEMBER_ROLE })
+    .onConflictDoUpdate({
+      target: [memberships.tenantId, memberships.userId],
+      set: {
+        role: admin
+          ? "owner_admin"
+          : sql`case when ${memberships.role} = 'owner_admin' then ${DEFAULT_MEMBER_ROLE}::membership_role else ${memberships.role} end`,
+      },
+    })
+    .returning();
+  return row;
+}
+
+/** The membership row of a user in a tenant, or null. */
+export async function readMembership(tx: typeof db, tenantId: string, userId: string): Promise<MembershipRow | null> {
+  const [row] = await tx
+    .select()
+    .from(memberships)
+    .where(and(eq(memberships.tenantId, tenantId), eq(memberships.userId, userId)))
+    .limit(1);
+  return row ?? null;
 }
 
 export async function removeMembership(tx: typeof db, tenantId: string, userId: string): Promise<void> {
@@ -82,18 +121,23 @@ export async function removeMembership(tx: typeof db, tenantId: string, userId: 
 
 /**
  * Makes the firm's membership rows match Clerk's list of members (the
- * daily job, src/lib/billing/daily.ts): rows are added or updated for every
- * listed member and removed for anyone not listed. Returns how many rows
- * changed. The caller passes a complete, non-empty list.
+ * daily job, src/lib/billing/daily.ts): a row is added for every listed
+ * member without one (owner_admin for a Clerk Admin, read_only for a
+ * Member), an existing row follows the same rule as the webhook (an Admin
+ * becomes owner_admin, a Member keeps their app role or drops from
+ * owner_admin to read_only), and rows of anyone not listed are removed.
+ * Returns how many rows changed. The caller passes a complete, non-empty
+ * list.
  */
-export async function replaceMemberships(tx: typeof db, tenantId: string, members: { userId: string; role: MembershipRole }[]): Promise<number> {
+export async function replaceMemberships(tx: typeof db, tenantId: string, members: { userId: string; clerkRole: string }[]): Promise<number> {
   if (members.length === 0) return 0;
   const existing = await tx.select({ userId: memberships.userId, role: memberships.role }).from(memberships).where(eq(memberships.tenantId, tenantId));
   const current = new Map(existing.map((m) => [m.userId, m.role]));
   let changed = 0;
   for (const member of members) {
-    if (current.get(member.userId) === member.role) continue;
-    await upsertMembership(tx, tenantId, member.userId, member.role);
+    const role = resolveAppRole(member.clerkRole, current.get(member.userId) ?? null);
+    if (current.get(member.userId) === role) continue;
+    await upsertMembership(tx, tenantId, member.userId, role);
     changed++;
   }
   const keep = members.map((m) => m.userId);

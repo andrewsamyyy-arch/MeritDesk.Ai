@@ -366,19 +366,24 @@ it with `acceptsToken: "oauth_token"`.
      current organization memberships are read from Clerk and the token's
      organization must be one of them; user, organization, tenant and role
      resolve with `resolveTenantMembership`, the same function behind
-     `getCurrentTenant`. The role is Clerk's current one, never a value from
-     the token. The user, memberships and revocation answer are cached 60
-     seconds per process for reads; `run_skill` and
-     `get_document_download_link` re-run the whole check with no cache just
-     before they act, and refuse if the role no longer allows them;
+     `getCurrentTenant`: Clerk's current Admin role (never a value from the
+     token) makes an owner/admin, and any other member has the app role
+     stored on their membership row (attorney, paralegal or read-only, set
+     by an owner/admin on the Firm page), read from the database on every
+     call; no custom Clerk role is read (README "Clerk"). The user,
+     memberships and revocation answer are cached 60 seconds per process
+     for reads; `run_skill` and `get_document_download_link` re-run the
+     whole check with no cache just before they act, and refuse if the role
+     no longer allows them;
    - reads the body (at most 256 KB) and refuses a JSON array (a JSON-RPC
      batch) with 400, so each request is one rate-limited, audited message;
    - notes an unrecognized client id for the Firm page, then serves the
      message with the tools this caller may use.
 4. Refused with 403: a token without the connector's scope or without a
    firm; a token whose firm the member has left; an organization not synced
-   as a tenant (the org-sync webhook has not run); a member with no
-   membership row. Refused with 401 (the client re-authorizes): a missing,
+   as a tenant (the org-sync webhook has not run); a user the organization
+   no longer lists (a member whose row the org sync has not written yet
+   gets the row created instead, as read-only or owner/admin). Refused with 401 (the client re-authorizes): a missing,
    malformed, invalid or expired token; a token Clerk reports revoked; a
    banned or locked user.
 
@@ -395,8 +400,10 @@ warning (at most every ten minutes) and accepts the token, which Clerk's
 keys already verified. Until a real revocation is tested (section 8), assume
 a revoked connection keeps working until its access token expires (a day by
 Clerk's default). What takes effect within a minute regardless: removing
-the member from the firm, changing their role, and banning or locking the
-user. Switching Clerk to opaque tokens would make revocation immediate but
+the member from the firm, making or unmaking an Admin, and banning or
+locking the user; a role set in the Members section of the Firm page
+applies on the next call. Switching Clerk to opaque tokens would make
+revocation immediate but
 removes the `org_id` claim the connector requires, so it is not an option
 without a different way to carry the firm.
 
