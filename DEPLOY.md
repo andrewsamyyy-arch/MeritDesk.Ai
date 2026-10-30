@@ -1,4 +1,4 @@
-# Deploying the Immigration Practice Platform
+# Deploying MeritDesk.AI
 
 Start here. This is the whole path from this code to a running app that
 Claude and ChatGPT can connect to, in order. Each step links to the detailed

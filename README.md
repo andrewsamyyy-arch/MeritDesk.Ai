@@ -1,4 +1,4 @@
-# Immigration Practice Platform
+# MeritDesk.AI
 
 Multi-tenant SaaS for immigration case review and packet building, built on top of
 the firm's Claude Skills (see `skills-content/`). See `.claude/plans/` (in the
