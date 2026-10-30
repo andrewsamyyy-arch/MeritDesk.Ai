@@ -11,7 +11,7 @@ import { decodeBody, OfficialFetchError, politeFetch, type PoliteFetchResult } f
 
 export { OfficialFetchError };
 
-export const MONITOR_ROBOTS_TOKEN = "ImmigrationPracticePlatform-LegalUpdateMonitor";
+export const MONITOR_ROBOTS_TOKEN = "MeritDeskAI-LegalUpdateMonitor";
 export const MONITOR_USER_AGENT = `${MONITOR_ROBOTS_TOKEN}/1.0 (daily check of official immigration law sources; honors robots.txt)`;
 
 export const MAX_LISTING_BYTES = 4 * 1024 * 1024;

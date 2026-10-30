@@ -22,7 +22,7 @@ export const DISALLOW_ALL: RobotsPolicy = { rules: [{ allow: false, pattern: "/"
 
 type Group = { agents: string[]; rules: RobotsRule[]; crawlDelay: number | null };
 
-/** The policy that applies to `productToken` (e.g. "ImmigrationPracticePlatform") in a robots.txt body. */
+/** The policy that applies to `productToken` (e.g. "MeritDeskAI") in a robots.txt body. */
 export function parseRobots(body: string, productToken: string): RobotsPolicy {
   const groups: Group[] = [];
   let current: Group | null = null;

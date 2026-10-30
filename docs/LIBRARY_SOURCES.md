@@ -11,7 +11,7 @@ The app's own library collects 93 sources from official government and court web
 | Manual | 13 | These sites block automated tools. Open them in a normal browser on the schedule below and import what changed with "Import from official site" on the Library page. |
 | Not collected yet | see the last section | Sources nobody can reach automatically today; get them manually if you need them. |
 
-Why some sites are manual: state.gov, travel.state.gov, acf.gov, usda.gov and unhcr.org use bot protection (Cloudflare or Akamai) that refuses automated tools from any country. The app will not disguise itself as a browser to get past that. You can also ask those agencies' webmasters to allow the collector, which identifies itself as `ImmigrationPracticePlatform-Library/1.0`; if they agree, the source becomes automatic.
+Why some sites are manual: state.gov, travel.state.gov, acf.gov, usda.gov and unhcr.org use bot protection (Cloudflare or Akamai) that refuses automated tools from any country. The app will not disguise itself as a browser to get past that. You can also ask those agencies' webmasters to allow the collector, which identifies itself as `MeritDeskAI-Library/1.0`; if they agree, the source becomes automatic.
 
 ## 1. Manual sources (open these yourself)
 

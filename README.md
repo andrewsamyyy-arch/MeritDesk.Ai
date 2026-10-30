@@ -1598,7 +1598,7 @@ how the official sites answer them. "The library" above and
 `docs/LIBRARY.md` explain each setting named here.
 
 **Policy: the collector never evades bot protection.** It identifies itself
-as `ImmigrationPracticePlatform-Library/1.0` (plus
+as `MeritDeskAI-Library/1.0` (plus
 `LIBRARY_USER_AGENT_CONTACT`), honors robots.txt, and takes a 403 or a
 challenge page as the site's answer. Do not change the User-Agent, imitate a
 browser, send requests through other IPs or proxies, or use archive copies

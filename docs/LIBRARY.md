@@ -405,7 +405,7 @@ same bytes: the same document, the same priority-date rows.
 
 Every request an adapter makes goes through `ctx.http`, which:
 
-- identifies the collector: `ImmigrationPracticePlatform-Library/1.0 (...)`,
+- identifies the collector: `MeritDeskAI-Library/1.0 (...)`,
   with `LIBRARY_USER_AGENT_CONTACT` appended when set;
 - fetches https only, from your `hosts` only, checking every redirect hop
   (at most 5); extra `headers` (an API key) go to the first URL's host only,
@@ -914,7 +914,7 @@ The same day, `npm run library:db-check -- --live-source <code>:N` stored real d
 
 **CourtListener is a third-party service.** The two CourtListener collectors use Free Law Project's CourtListener API (an index of the federal courts' opinions, with the history before GovInfo). They take an opinion's text from the court's own file when CourtListener links one on the court's site, and otherwise from CourtListener's copy, cited by its courtlistener.com address. The firm decided the app must not depend on a third-party legal research service, so these collectors stay off (`needs_key`) until the firm decides to set `COURTLISTENER_API_TOKEN`; one middle course is to keep only documents whose text comes from the court's own file.
 
-**Sites that refuse the collector's User-Agent.** acf.gov (ORR), www.fna.usda.gov and www.usda.gov (USDA) and downloads.regulations.gov answer the current User-Agent, which says the collector honors robots.txt, with HTTP 403 or an empty challenge; the other-agencies collector found that they let through the conventional crawler form `Mozilla/5.0 (compatible; ImmigrationPracticePlatform-Library/1.0; ...)` without the words robot, bot or crawl. That form is still an honest identification, but changing how the collector identifies itself to get past a site's filter is the firm's decision, so `http/client.ts` is unchanged. The State Department's sites, USCIRF and hud.gov refuse every non-browser client tried. The 13 sources of `docs/LIBRARY_SOURCES.md` section 1 are kept up to date by import from the official site instead (section 2.6; `LIBRARY_MANUAL_SOURCES`), so their daily runs no longer fail; USCIRF is not among them and still fails until its site lets the collector through.
+**Sites that refuse the collector's User-Agent.** acf.gov (ORR), www.fna.usda.gov and www.usda.gov (USDA) and downloads.regulations.gov answer the current User-Agent, which says the collector honors robots.txt, with HTTP 403 or an empty challenge; the other-agencies collector found that they let through the conventional crawler form `Mozilla/5.0 (compatible; MeritDeskAI-Library/1.0; ...)` without the words robot, bot or crawl. That form is still an honest identification, but changing how the collector identifies itself to get past a site's filter is the firm's decision, so `http/client.ts` is unchanged. The State Department's sites, USCIRF and hud.gov refuse every non-browser client tried. The 13 sources of `docs/LIBRARY_SOURCES.md` section 1 are kept up to date by import from the official site instead (section 2.6; `LIBRARY_MANUAL_SOURCES`), so their daily runs no longer fail; USCIRF is not among them and still fails until its site lets the collector through.
 
 ## 13. EOIR court and judge statistics
 

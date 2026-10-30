@@ -6,7 +6,7 @@ import { decodeBody, OfficialFetchError, politeFetch, type FetchExpect } from ".
 // library's User-Agent, and default byte caps per content type.
 
 /** The product token robots.txt groups are matched against. */
-export const LIBRARY_ROBOTS_TOKEN = "ImmigrationPracticePlatform-Library";
+export const LIBRARY_ROBOTS_TOKEN = "MeritDeskAI-Library";
 
 /**
  * Identifies the collector to the sites it reads. LIBRARY_USER_AGENT_CONTACT
