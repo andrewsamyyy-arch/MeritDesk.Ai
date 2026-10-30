@@ -1,7 +1,8 @@
 "use server";
 
 import { revalidatePath } from "next/cache";
-import { ForbiddenRoleError, getCurrentTenant, requireRole } from "@/lib/tenant";
+import { ForbiddenRoleError, getCurrentEntitledTenant, requireRole } from "@/lib/tenant";
+import { EntitlementLockedError } from "@/lib/billing/entitlement";
 import {
   LEGAL_UPDATE_CHECK_ROLES,
   LEGAL_UPDATE_REVIEW_ROLES,
@@ -10,10 +11,11 @@ import {
   requestLegalUpdateCheck,
 } from "@/services/monitoring/service";
 
-// The two things a firm can do on /updates. Each checks the role itself,
-// validates its browser-supplied input, and returns expected refusals as
-// { ok: false } rather than throwing them. The service layer audits both in
-// the firm's tenant transaction.
+// The two things a firm can do on /updates. Each starts with
+// getCurrentEntitledTenant (a locked firm does neither), checks the role
+// itself, validates its browser-supplied input, and returns expected
+// refusals as { ok: false } rather than throwing them. The service layer
+// audits both in the firm's tenant transaction.
 
 type ActionResult<T> = ({ ok: true } & T) | { ok: false; error: string };
 
@@ -23,7 +25,7 @@ async function run<T>(fn: () => Promise<ActionResult<T>>): Promise<ActionResult<
   try {
     return await fn();
   } catch (err) {
-    if (err instanceof LegalUpdateRequestError || err instanceof ForbiddenRoleError) {
+    if (err instanceof LegalUpdateRequestError || err instanceof ForbiddenRoleError || err instanceof EntitlementLockedError) {
       return { ok: false, error: err.message };
     }
     throw err;
@@ -36,7 +38,7 @@ export async function markLegalUpdateReviewedAction(
   note: unknown
 ): Promise<ActionResult<{ reviewedAt: string }>> {
   return run<{ reviewedAt: string }>(async () => {
-    const { tenant, membership, userId } = await getCurrentTenant();
+    const { tenant, membership, userId } = await getCurrentEntitledTenant("mark legal updates reviewed");
     requireRole(membership, LEGAL_UPDATE_REVIEW_ROLES, "mark legal updates reviewed");
     if (typeof legalUpdateId !== "string" || !UUID_RE.test(legalUpdateId)) {
       return { ok: false, error: "That legal update was not found." };
@@ -53,7 +55,7 @@ export async function markLegalUpdateReviewedAction(
 /** An owner/admin starts a check of every official source now, outside the daily schedule. */
 export async function checkLegalUpdatesNowAction(): Promise<ActionResult<{ queued: boolean }>> {
   return run<{ queued: boolean }>(async () => {
-    const { tenant, membership, userId } = await getCurrentTenant();
+    const { tenant, membership, userId } = await getCurrentEntitledTenant("start a legal update check");
     requireRole(membership, LEGAL_UPDATE_CHECK_ROLES, "start a legal update check");
     const { queued } = await requestLegalUpdateCheck(tenant.id, userId);
     revalidatePath("/updates");

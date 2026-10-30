@@ -1,32 +1,27 @@
 import "server-only";
-import { eq } from "drizzle-orm";
+import { and, eq, isNull } from "drizzle-orm";
 import { withTenantContext } from "@/db/client";
 import { tenantBilling } from "@/db/schema";
 import { AUDIT_ACTIONS, recordAuditEvent } from "@/lib/audit/service";
 import { describeErrorForLog } from "@/lib/errors/safe-error";
-import { DAY_MS, SEAT_PRICE_CENTS } from "./config";
+import { DAY_MS, SEAT_PRICE_CENTS, appOrigin, isOpenSubscriptionStatus } from "./config";
 import { computeEntitlement, type Entitlement } from "./entitlement";
-import { countMembers, ensureTenantBilling } from "./store";
+import { BillingRequestError } from "./errors";
+import { ensurePortalConfiguration } from "./portal";
+import { countMembers, ensureTenantBilling, lockTenantBilling, readTenantBilling } from "./store";
 import { getStripe, isStripeConfigured, stripePriceId } from "./stripe";
 
 // The Billing page's reads and the two things an owner/admin does there
 // (README "Trial, billing and emails"): subscribe through Stripe Checkout,
-// and manage the subscription (cards, invoices, cancellation) in Stripe's
+// and manage the subscription (card, invoices, cancellation) in Stripe's
 // Customer Portal. Payment never happens inside Claude: the connector only
 // points here. Every change Stripe makes comes back through the webhook.
+// Stripe is called between short transactions, never inside one.
 
-/** A refusal the owner/admin can act on; the action returns its message instead of throwing it. */
-export class BillingRequestError extends Error {
-  constructor(message: string) {
-    super(message);
-    this.name = "BillingRequestError";
-  }
-}
+export { BillingRequestError } from "./errors";
 
 /** Stripe needs a Checkout trial end at least 48 hours out; an hour's margin covers clock drift. */
 const CHECKOUT_TRIAL_MIN_MS = 49 * 60 * 60 * 1000;
-
-const LIVE_STATUSES = new Set<string>(["active", "trialing", "past_due"]);
 
 export type BillingOverview = {
   entitlement: Entitlement;
@@ -37,8 +32,10 @@ export type BillingOverview = {
   stripeConfigured: boolean;
   /** A Stripe customer exists, so the Customer Portal can open. */
   hasCustomer: boolean;
-  /** No live subscription: Subscribe is the thing to do. */
+  /** No subscription exists in Stripe (none, or a canceled one) and the firm is not complimentary: Subscribe is the thing to do. */
   canSubscribe: boolean;
+  /** Subscribe charges the card at once: the firm has no free month left (or never had one). */
+  chargesNow: boolean;
 };
 
 export async function getBillingOverview(tenantId: string): Promise<BillingOverview> {
@@ -47,7 +44,6 @@ export async function getBillingOverview(tenantId: string): Promise<BillingOverv
     const row = await ensureTenantBilling(tx, tenantId, now);
     const memberCount = Math.max(1, await countMembers(tx, tenantId));
     const entitlement = computeEntitlement(row, now);
-    const live = row.subscriptionStatus !== null && LIVE_STATUSES.has(row.subscriptionStatus);
     return {
       entitlement,
       memberCount,
@@ -55,7 +51,8 @@ export async function getBillingOverview(tenantId: string): Promise<BillingOverv
       monthlyCents: SEAT_PRICE_CENTS * memberCount,
       stripeConfigured: isStripeConfigured(),
       hasCustomer: row.stripeCustomerId !== null,
-      canSubscribe: !live,
+      canSubscribe: !row.complimentary && !isOpenSubscriptionStatus(row.subscriptionStatus),
+      chargesNow: row.trialEndsAt === null || row.trialEndsAt.getTime() - now.getTime() <= CHECKOUT_TRIAL_MIN_MS,
     };
   });
 }
@@ -66,7 +63,11 @@ export async function getBillingOverview(tenantId: string): Promise<BillingOverv
  * first time and reused after. While the free month still has more than
  * two days to run, the subscription's trial ends when the free month does,
  * so the first charge is then; closer to the end (Stripe needs a trial end
- * at least 48 hours out) the card is charged at once. Returns the hosted
+ * at least 48 hours out), or for a firm with no free month, the card is
+ * charged at once. Refused while the firm has any subscription that is not
+ * canceled (the portal is where that one is changed). The Checkout Session
+ * the firm opened before and did not finish is expired first, so two open
+ * Checkout pages can never both end in a subscription. Returns the hosted
  * page's URL; the webhook records the result.
  */
 export async function startCheckout(params: {
@@ -76,82 +77,108 @@ export async function startCheckout(params: {
   /** The app's origin for Stripe's return links (https://app.example.com). */
   origin: string;
 }): Promise<{ url: string }> {
-  if (!isStripeConfigured()) {
-    throw new BillingRequestError("Billing is not configured on this server yet. Ask the platform's operator.");
-  }
+  if (!isStripeConfigured()) throw new BillingRequestError("not_configured");
   const stripe = getStripe();
   const now = new Date();
+  const { tenantId } = params;
 
-  // The row is locked while a missing customer is created, so two owner/admins
-  // subscribing at once share one Stripe customer.
-  const { customerId, seats, trialEndsAt, status } = await withTenantContext(params.tenantId, async (tx) => {
-    await ensureTenantBilling(tx, params.tenantId, now);
-    const [row] = await tx.select().from(tenantBilling).where(eq(tenantBilling.tenantId, params.tenantId)).limit(1).for("update");
-    if (row.subscriptionStatus && LIVE_STATUSES.has(row.subscriptionStatus)) {
-      throw new BillingRequestError("The firm already has a subscription. Use Manage billing to change it.");
-    }
-    let customerId = row.stripeCustomerId;
-    if (!customerId) {
-      const customer = await stripe.customers.create({ name: params.tenantName, metadata: { tenant_id: params.tenantId } });
-      customerId = customer.id;
-      await tx.update(tenantBilling).set({ stripeCustomerId: customerId, updatedAt: now }).where(eq(tenantBilling.tenantId, params.tenantId));
-    }
-    const seats = Math.max(1, await countMembers(tx, params.tenantId));
-    return { customerId, seats, trialEndsAt: row.trialEndsAt, status: row.subscriptionStatus };
+  // 1. The row, locked while it is read: what Checkout needs, and the refusals.
+  const state = await withTenantContext(tenantId, async (tx) => {
+    await ensureTenantBilling(tx, tenantId, now);
+    const row = (await lockTenantBilling(tx, tenantId))!;
+    if (row.complimentary) throw new BillingRequestError("complimentary");
+    if (isOpenSubscriptionStatus(row.subscriptionStatus)) throw new BillingRequestError("already_subscribed");
+    return {
+      customerId: row.stripeCustomerId,
+      openSessionId: row.checkoutSessionId,
+      trialEndsAt: row.trialEndsAt,
+      status: row.subscriptionStatus,
+      seats: Math.max(1, await countMembers(tx, tenantId)),
+    };
   });
 
-  const deferFirstCharge = trialEndsAt.getTime() - now.getTime() > CHECKOUT_TRIAL_MIN_MS;
+  // 2. Stripe, outside any transaction: the customer (created once per
+  //    tenant; a concurrent request that also created one loses, and its
+  //    customer is left unused), the open session expired, the new session.
+  let customerId = state.customerId;
+  if (!customerId) {
+    const customer = await stripe.customers.create({ name: params.tenantName, metadata: { tenant_id: tenantId } });
+    customerId = await withTenantContext(tenantId, async (tx) => {
+      const [claimed] = await tx
+        .update(tenantBilling)
+        .set({ stripeCustomerId: customer.id, updatedAt: now })
+        .where(and(eq(tenantBilling.tenantId, tenantId), isNull(tenantBilling.stripeCustomerId)))
+        .returning({ id: tenantBilling.stripeCustomerId });
+      if (claimed?.id) return claimed.id;
+      const stored = (await readTenantBilling(tx, tenantId))?.stripeCustomerId;
+      console.warn(`[billing] tenant ${tenantId}: two Checkout requests created Stripe customers at once; ${customer.id} is unused`);
+      if (!stored) throw new Error("the Stripe customer could not be recorded");
+      return stored;
+    });
+  }
+  if (state.openSessionId) await expireCheckoutSession(state.openSessionId);
+
+  const deferFirstCharge = state.trialEndsAt !== null && state.trialEndsAt.getTime() - now.getTime() > CHECKOUT_TRIAL_MIN_MS;
   const session = await stripe.checkout.sessions.create({
     mode: "subscription",
     customer: customerId,
-    client_reference_id: params.tenantId,
-    line_items: [{ price: stripePriceId(), quantity: seats }],
+    line_items: [{ price: stripePriceId(), quantity: state.seats }],
     success_url: `${params.origin}/billing?checkout=success`,
     cancel_url: `${params.origin}/billing?checkout=canceled`,
-    metadata: { tenant_id: params.tenantId },
+    // The one thing the webhook reads to find the firm (client_reference_id is not set or read).
+    metadata: { tenant_id: tenantId },
     subscription_data: {
-      metadata: { tenant_id: params.tenantId },
-      ...(deferFirstCharge ? { trial_end: Math.floor(trialEndsAt.getTime() / 1000) } : {}),
+      metadata: { tenant_id: tenantId },
+      ...(deferFirstCharge && state.trialEndsAt ? { trial_end: Math.floor(state.trialEndsAt.getTime() / 1000) } : {}),
     },
     // A card is taken even when the first charge is deferred to the free month's end.
     payment_method_collection: "always",
   });
   if (!session.url) throw new Error("Stripe returned a Checkout Session without a URL");
 
-  await withTenantContext(params.tenantId, (tx) =>
-    recordAuditEvent(tx, {
-      tenantId: params.tenantId,
+  // 3. The open session, remembered so the next Subscribe click expires it, and the audit entry.
+  await withTenantContext(tenantId, async (tx) => {
+    await tx.update(tenantBilling).set({ checkoutSessionId: session.id, updatedAt: now }).where(eq(tenantBilling.tenantId, tenantId));
+    await recordAuditEvent(tx, {
+      tenantId,
       actorUserId: params.actorUserId,
       action: AUDIT_ACTIONS.billingCheckoutStarted,
       resourceType: "billing",
       resourceId: session.id,
       after: {
-        seats,
-        firstChargeDeferredTo: deferFirstCharge ? trialEndsAt.toISOString() : null,
-        previousSubscriptionStatus: status,
+        seats: state.seats,
+        firstChargeDeferredTo: deferFirstCharge && state.trialEndsAt ? state.trialEndsAt.toISOString() : null,
+        previousSubscriptionStatus: state.status,
+        expiredSessionId: state.openSessionId,
       },
-    })
-  );
+    });
+  });
   return { url: session.url };
 }
 
-/** Opens Stripe's Customer Portal for the firm's customer (cards, invoices, cancellation); returns its URL. */
+/** Expires the firm's earlier Checkout Session; one already completed or expired makes Stripe answer with an error, which is fine. */
+async function expireCheckoutSession(sessionId: string): Promise<void> {
+  try {
+    await getStripe().checkout.sessions.expire(sessionId);
+  } catch (err) {
+    console.log(`[billing] earlier Checkout Session ${sessionId} was not expired (already finished or expired): ${describeErrorForLog(err)}`);
+  }
+}
+
+/** Opens Stripe's Customer Portal for the firm's customer (card, invoices, cancellation), with the app's own portal configuration; returns its URL. */
 export async function openBillingPortal(params: { tenantId: string; actorUserId: string; origin: string }): Promise<{ url: string }> {
-  if (!isStripeConfigured()) {
-    throw new BillingRequestError("Billing is not configured on this server yet. Ask the platform's operator.");
-  }
+  if (!isStripeConfigured()) throw new BillingRequestError("not_configured");
   const customerId = await withTenantContext(params.tenantId, async (tx) => (await ensureTenantBilling(tx, params.tenantId)).stripeCustomerId);
-  if (!customerId) {
-    throw new BillingRequestError("The firm has no billing account yet. Subscribe first; the portal then shows the card and invoices.");
-  }
+  if (!customerId) throw new BillingRequestError("no_customer");
   let url: string;
   try {
-    const session = await getStripe().billingPortal.sessions.create({ customer: customerId, return_url: `${params.origin}/billing` });
+    const stripe = getStripe();
+    const configuration = await ensurePortalConfiguration(stripe, appOrigin() ?? params.origin);
+    const session = await stripe.billingPortal.sessions.create({ customer: customerId, return_url: `${params.origin}/billing`, configuration });
     url = session.url;
   } catch (err) {
-    // The usual cause: the portal is not activated in the Stripe dashboard (DEPLOY.md).
     console.error(`[billing] the Customer Portal session could not be created: ${describeErrorForLog(err)}`);
-    throw new BillingRequestError("Stripe's billing portal could not be opened. If this keeps happening, the platform's operator has to activate the Customer Portal in Stripe.");
+    throw new BillingRequestError("portal_unavailable");
   }
   await withTenantContext(params.tenantId, (tx) =>
     recordAuditEvent(tx, {

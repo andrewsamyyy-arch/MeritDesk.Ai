@@ -2,6 +2,7 @@ import Link from "next/link";
 import { OrganizationSwitcher, UserButton } from "@clerk/nextjs";
 import { PRODUCT_NAME, formatDay } from "@/lib/billing/config";
 import { getEntitlement, lockedReasonText, type Entitlement } from "@/lib/billing/entitlement";
+import { describeErrorForLog } from "@/lib/errors/safe-error";
 import { BILLING_ROLES, NoActiveTenantError, TenantResolutionError, getCurrentTenant, hasRole } from "@/lib/tenant";
 import { countUnreviewedLegalUpdates } from "@/services/monitoring/service";
 import { CreateFirmForm } from "./(app)/onboarding/CreateFirmForm";
@@ -12,13 +13,16 @@ import { RepairTenantButton } from "./(app)/onboarding/RepairTenantButton";
 // three states a signed-in user can be in before the pages render:
 //
 // - no firm chosen (a new user, or a member of none): the create-firm
-//   form (src/lib/tenants/create-firm.ts), which starts the free month;
+//   form (src/lib/tenants/create-firm.ts), which starts the free month
+//   when the person has not had one;
 // - a firm that is not set up in the database yet (the org-sync webhook
 //   has not arrived): a button that writes the rows now;
-// - a firm whose free month or subscription has ended: the lock screen,
-//   with Subscribe for the owner/admin. Pages under src/app/(app) pass
-//   enforceLock; the Billing page (src/app/billing) does not, so a locked
-//   firm can still subscribe there.
+// - a firm whose free month or subscription has ended, or that never had
+//   a free month: the lock screen, with Subscribe for the owner/admin.
+//   Pages under src/app/(app) pass enforceLock; the Billing page
+//   (src/app/billing) does not, so a locked firm can still subscribe there.
+//   While locked, nothing else works: every Server Action under
+//   src/app/(app) starts with getCurrentEntitledTenant (src/lib/tenant.ts).
 //
 // The free month's last week and a failed payment's grace period show a
 // banner above every page (src/lib/billing/entitlement.ts).
@@ -39,7 +43,7 @@ type ShellState =
   | { kind: "ready"; tenantId: string; firmName: string; canBill: boolean; entitlement: Entitlement; unreviewedLegalUpdates: number }
   | { kind: "no_org" }
   | { kind: "no_tenant"; reason: "no_tenant" | "no_membership" }
-  | { kind: "error"; message: string };
+  | { kind: "error" };
 
 async function resolveShellState(): Promise<ShellState> {
   try {
@@ -54,7 +58,9 @@ async function resolveShellState(): Promise<ShellState> {
   } catch (err) {
     if (err instanceof NoActiveTenantError) return { kind: "no_org" };
     if (err instanceof TenantResolutionError) return { kind: "no_tenant", reason: err.reason };
-    return { kind: "error", message: err instanceof Error ? err.message : "Unknown error resolving tenant" };
+    // The details (which can quote query values or ids) go to the log; the page shows a generic sentence.
+    console.error(`[app] the firm could not be resolved for this request: ${describeErrorForLog(err)}`);
+    return { kind: "error" };
   }
 }
 
@@ -99,7 +105,8 @@ export async function AppShell({ children, enforceLock }: { children: React.Reac
         {state.kind === "no_tenant" && <RepairTenantPanel reason={state.reason} />}
         {state.kind === "error" && (
           <div className="mx-auto max-w-md rounded-lg border border-red-300 bg-red-50 p-6 text-sm text-red-900 dark:border-red-900 dark:bg-red-950 dark:text-red-100">
-            {state.message}
+            The app could not load your firm just now. Reload the page; if it keeps failing, ask the platform&apos;s
+            operator (the details are in the server log).
           </div>
         )}
         {ready &&
@@ -119,8 +126,8 @@ function CreateFirmPanel() {
       <h1 className="text-xl font-semibold">Create your firm</h1>
       <p className="text-sm text-black/70 dark:text-white/70">
         A firm is the account your colleagues join and the connector in Claude acts for. You become its owner. The
-        first 30 days are free; after that it is $20 per user per month, and you subscribe on this site whenever
-        you are ready.
+        first 30 days are free (once per person); after that it is $20 per user per month, and you subscribe on this
+        site whenever you are ready.
       </p>
       <CreateFirmForm />
       <p className="text-xs text-black/60 dark:text-white/60">
@@ -147,7 +154,7 @@ function RepairTenantPanel({ reason }: { reason: "no_tenant" | "no_membership" }
 
 function EntitlementBanner({ entitlement, canBill }: { entitlement: Entitlement; canBill: boolean }) {
   let text: string | null = null;
-  if (entitlement.state === "trialing" && entitlement.trialDaysLeft <= 7) {
+  if (entitlement.state === "trialing" && entitlement.trialDaysLeft <= 7 && entitlement.trialEndsAt) {
     const days = entitlement.trialDaysLeft;
     text = `Your free month ends on ${formatDay(entitlement.trialEndsAt)} (${days === 1 ? "1 day" : `${days} days`} left). ${
       canBill ? "Subscribe on the Billing page to keep access." : "Ask your firm's owner to subscribe on the Billing page."
@@ -169,15 +176,23 @@ function EntitlementBanner({ entitlement, canBill }: { entitlement: Entitlement;
 }
 
 function LockScreen({ firmName, entitlement, canBill }: { firmName: string; entitlement: Entitlement; canBill: boolean }) {
-  const trialEnded = entitlement.reason === "trial_ended";
+  const title =
+    entitlement.reason === "trial_ended"
+      ? "Your free month has ended"
+      : entitlement.reason === "no_trial"
+        ? "Subscribe to start"
+        : "The subscription has ended";
   return (
     <div className="mx-auto flex w-full max-w-lg flex-col gap-4 rounded-lg border border-black/10 p-6 dark:border-white/10">
-      <h1 className="text-xl font-semibold">{trialEnded ? "Your free month has ended" : "The subscription has ended"}</h1>
+      <h1 className="text-xl font-semibold">{title}</h1>
       <p className="text-sm text-black/70 dark:text-white/70">
         {PRODUCT_NAME} is locked for {firmName}: {lockedReasonText(entitlement)}. The connector in Claude is locked too.
         Nothing is deleted: matters, documents and settings are kept, and subscribing unlocks everything at once.
       </p>
-      <p className="text-sm text-black/70 dark:text-white/70">$20 per user per month, renewed automatically, receipts by email.</p>
+      <p className="text-sm text-black/70 dark:text-white/70">
+        $20 per user per month, renewed automatically, receipts by email
+        {entitlement.reason === "no_trial" ? "; the card is charged when you subscribe" : ""}.
+      </p>
       {canBill ? (
         <Link
           href="/billing"

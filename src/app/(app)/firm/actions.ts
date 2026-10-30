@@ -2,7 +2,8 @@
 
 import { revalidatePath } from "next/cache";
 import type { z } from "zod";
-import { FIRM_IDENTITY_EDIT_ROLES, ForbiddenRoleError, getCurrentTenant, requireRole } from "@/lib/tenant";
+import { FIRM_IDENTITY_EDIT_ROLES, ForbiddenRoleError, getCurrentEntitledTenant, requireRole } from "@/lib/tenant";
+import { EntitlementLockedError } from "@/lib/billing/entitlement";
 import {
   SIGNATURE_MAX_BYTES,
   firmAttorneyInputSchema,
@@ -23,10 +24,12 @@ import {
 import { SIGNATURE_PREVIEW_URL_EXPIRES_SECONDS } from "@/lib/s3";
 
 // Every action here changes what the app prints on documents as the firm's
-// letterhead and under an attorney's name and signature, so each one checks
-// FIRM_IDENTITY_EDIT_ROLES (owner/admin, attorney) itself, validates its
-// browser-supplied input, and returns expected refusals as { ok: false }
-// rather than throwing them. The service layer audits every change.
+// letterhead and under an attorney's name and signature (or hands out a
+// signature image), so each one starts with getCurrentEntitledTenant (a
+// locked firm changes nothing), checks FIRM_IDENTITY_EDIT_ROLES
+// (owner/admin, attorney), validates its browser-supplied input, and
+// returns expected refusals as { ok: false } rather than throwing them. The
+// service layer audits every change.
 
 type ActionResult<T> = ({ ok: true } & T) | { ok: false; error: string };
 
@@ -37,7 +40,7 @@ function issuesMessage(error: z.ZodError): string {
 }
 
 async function editor(action: string) {
-  const { tenant, membership, userId } = await getCurrentTenant();
+  const { tenant, membership, userId } = await getCurrentEntitledTenant(action);
   requireRole(membership, FIRM_IDENTITY_EDIT_ROLES, action);
   return { tenantId: tenant.id, userId };
 }
@@ -46,7 +49,7 @@ async function run<T>(fn: () => Promise<ActionResult<T>>): Promise<ActionResult<
   try {
     return await fn();
   } catch (err) {
-    if (err instanceof FirmIdentityRequestError || err instanceof ForbiddenRoleError) {
+    if (err instanceof FirmIdentityRequestError || err instanceof ForbiddenRoleError || err instanceof EntitlementLockedError) {
       return { ok: false, error: err.message };
     }
     throw err;

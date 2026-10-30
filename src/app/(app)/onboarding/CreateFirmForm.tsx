@@ -10,9 +10,10 @@ const buttonClass = "rounded-md bg-black px-4 py-2 text-sm font-medium text-whit
 
 /**
  * The create-firm form: the server creates the organization, the tenant
- * and the free month (createFirmAction), then this makes the new
- * organization the active one in the session (Clerk's setActive) and goes
- * to the Connect page, which explains how to add the connector to Claude.
+ * and the billing row (createFirmAction; the free month when the person
+ * has not had one), then this makes the new organization the active one
+ * in the session (Clerk's setActive) and goes to the Connect page, which
+ * explains how to add the connector to Claude.
  */
 export function CreateFirmForm() {
   const router = useRouter();
@@ -51,7 +52,7 @@ export function CreateFirmForm() {
         />
       </label>
       <button type="submit" className={buttonClass} disabled={isPending || !isLoaded || name.trim().length < 2}>
-        {isPending ? "Creating the firm..." : "Create the firm and start the free month"}
+        {isPending ? "Creating the firm..." : "Create the firm"}
       </button>
       {error && <p className="text-sm text-red-600">{error}</p>}
     </form>

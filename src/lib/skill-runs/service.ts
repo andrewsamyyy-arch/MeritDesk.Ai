@@ -1,6 +1,6 @@
 import "server-only";
 import { and, desc, eq, inArray } from "drizzle-orm";
-import { withTenantContext } from "@/db/client";
+import { withTenantContext, type TenantTransactionRunner } from "@/db/client";
 import { skillRuns } from "@/db/schema";
 import { AUDIT_ACTIONS, recordAuditEvent } from "@/lib/audit/service";
 
@@ -38,7 +38,9 @@ export type SkillRunFailureReason =
   /** "queued", but no queue job will ever start it. */
   | "never_started"
   /** In progress when its worker shut down (deploy, restart) and not finished within the grace period. */
-  | "worker_shutdown";
+  | "worker_shutdown"
+  /** The worker went to start it and found the firm locked (free month or subscription ended) since it was queued. */
+  | "firm_locked";
 
 type UnfinishedStatus = "queued" | "running";
 
@@ -50,18 +52,23 @@ type UnfinishedStatus = "queued" | "running";
  * transaction. Returns whether this call changed the run.
  *
  * Used for runs that cannot record their own failure: the stuck-run sweep,
- * a shutting-down worker, and an enqueue whose job never reached the queue.
+ * a shutting-down worker, an enqueue whose job never reached the queue, and
+ * the worker's refusal to start a locked firm's run. `inTenant` is the
+ * transaction runner (withTenantContext; the check script passes PGlite's).
  */
-export async function failUnfinishedSkillRun(params: {
-  tenantId: string;
-  skillRunId: string;
-  fromStatuses: UnfinishedStatus[];
-  errorMessage: string;
-  actor: string;
-  reason: SkillRunFailureReason;
-}): Promise<boolean> {
+export async function failUnfinishedSkillRun(
+  params: {
+    tenantId: string;
+    skillRunId: string;
+    fromStatuses: UnfinishedStatus[];
+    errorMessage: string;
+    actor: string;
+    reason: SkillRunFailureReason;
+  },
+  inTenant: TenantTransactionRunner = withTenantContext
+): Promise<boolean> {
   const { tenantId, skillRunId } = params;
-  return withTenantContext(tenantId, async (tx) => {
+  return inTenant(tenantId, async (tx) => {
     const [current] = await tx
       .select({
         status: skillRuns.status,

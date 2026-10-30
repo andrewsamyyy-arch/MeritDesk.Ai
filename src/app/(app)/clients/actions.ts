@@ -2,8 +2,7 @@
 
 import { revalidatePath } from "next/cache";
 import { z } from "zod";
-import { EDITOR_ROLES, getCurrentTenant, requireRole } from "@/lib/tenant";
-import { requireEntitled } from "@/lib/billing/entitlement";
+import { EDITOR_ROLES, getCurrentEntitledTenant, requireRole } from "@/lib/tenant";
 import { createClient } from "@/lib/matters/service";
 
 // The clients page's create form. A Server Action can be called with any
@@ -25,10 +24,9 @@ const newClientInputSchema = z.object({
 });
 
 export async function createClientAction(input: unknown) {
-  const { tenant, membership, userId } = await getCurrentTenant();
+  // A locked firm (free month or subscription ended) adds no clients; the error's message says to subscribe.
+  const { tenant, membership, userId } = await getCurrentEntitledTenant("add clients");
   requireRole(membership, EDITOR_ROLES, "add clients");
-  // A locked firm (free month or subscription ended) adds no clients; the message says to subscribe.
-  await requireEntitled(tenant.id, "add clients");
   const parsed = newClientInputSchema.safeParse(input);
   if (!parsed.success) throw new Error(parsed.error.issues.map((issue) => issue.message).join(" "));
   const row = await createClient(tenant.id, userId, parsed.data);

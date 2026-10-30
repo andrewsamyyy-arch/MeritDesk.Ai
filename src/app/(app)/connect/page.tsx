@@ -96,7 +96,7 @@ export default async function ConnectPage() {
         <ul className="list-disc space-y-1 pl-5 text-sm text-black/80 dark:text-white/80">
           <li>
             {entitlement.state === "trialing"
-              ? `${tenant.name}'s free month runs until ${formatDay(entitlement.trialEndsAt)}. Everything is on during it.`
+              ? `${tenant.name}'s free month runs until ${entitlement.trialEndsAt ? formatDay(entitlement.trialEndsAt) : "its last day"}. Everything is on during it.`
               : entitlement.state === "active"
                 ? `${tenant.name} is subscribed; the subscription renews automatically and receipts come by email.`
                 : `${tenant.name}'s free month has ended; subscribing on the Billing page unlocks the app and the connector.`}

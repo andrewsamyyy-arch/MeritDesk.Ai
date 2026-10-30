@@ -77,6 +77,18 @@ export const tenants = pgTable("tenants", {
   slug: text("slug").notNull(),
   clerkOrgId: text("clerk_org_id").notNull(),
   subscriptionTier: text("subscription_tier").notNull().default("standard"),
+  // The Clerk user who created the organization (the create-firm action's
+  // caller, or organization.created's created_by); null for firms made in
+  // the Clerk dashboard. The free month is granted once per creator
+  // (user_trials below), so a second firm by the same person starts locked.
+  createdByUserId: text("created_by_user_id"),
+  // Set when the Clerk organization was deleted (organization.deleted): the
+  // firm is unreachable from then on (getCurrentTenant, the connector, the
+  // daily job all skip it) and its Stripe subscription was canceled. The
+  // rows stay (a soft delete) so the audit log, the billing history and the
+  // creator's used free month survive; nothing restores a deleted firm but
+  // the operator, by hand.
+  deletedAt: timestamp("deleted_at", { withTimezone: true }),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
 }, (t) => ({
@@ -458,12 +470,24 @@ export const connectorUnrecognizedClients = pgTable("connector_unrecognized_clie
  */
 export const tenantBilling = pgTable("tenant_billing", {
   tenantId: uuid("tenant_id").primaryKey().references(() => tenants.id, { onDelete: "cascade" }),
-  // The free month ends here (tenant creation plus TRIAL_DAYS).
-  trialEndsAt: timestamp("trial_ends_at", { withTimezone: true }).notNull(),
+  // The free month ends here (tenant creation plus TRIAL_DAYS). Null when the
+  // firm got none: its creator had already used a free month with another
+  // firm (user_trials), so the firm starts locked and Subscribe charges now.
+  trialEndsAt: timestamp("trial_ends_at", { withTimezone: true }),
+  // The operator's own firm: entitled without a subscription and sent no
+  // billing emails. Set only by npm run billing:comp (src/lib/billing/cli/complimentary.ts).
+  complimentary: boolean("complimentary").notNull().default(false),
   stripeCustomerId: text("stripe_customer_id"),
   stripeSubscriptionId: text("stripe_subscription_id"),
   // The subscription's one item, whose quantity is the seat count (updated without a retrieve).
   stripeSubscriptionItemId: text("stripe_subscription_item_id"),
+  // Stripe's `created` of the stored subscription: an event for a different,
+  // older subscription is ignored, whatever order the events arrive in.
+  subscriptionCreatedAt: timestamp("subscription_created_at", { withTimezone: true }),
+  // The Checkout Session last opened for the firm and not yet completed: it
+  // is expired in Stripe before a new one is created, so one firm can never
+  // have two open Checkout pages that both end in a subscription.
+  checkoutSessionId: text("checkout_session_id"),
   // Stripe's subscription status as last reported: trialing, active, past_due, canceled, unpaid, ...; null before any subscription.
   subscriptionStatus: text("subscription_status"),
   // Seats billed: the firm's member count, kept in step by the Clerk webhook and the daily job.
@@ -503,13 +527,45 @@ export const emailSends = pgTable("email_sends", {
 /**
  * Stripe event ids the webhook has taken, so a redelivered event is answered
  * without being applied twice. Global (not tenant data): written only in
- * service context by the webhook, which is the one reader too.
+ * service context by the webhook, which is the one reader too. received_at
+ * is when the id was claimed (again, for a reclaim) and applied_at when the
+ * event was applied and committed: a claim with no applied_at after ten
+ * minutes belonged to a request that died, and the next delivery takes it
+ * over. The daily job prunes rows older than seven days.
  */
 export const stripeWebhookEvents = pgTable("stripe_webhook_events", {
   eventId: text("event_id").primaryKey(),
   eventType: text("event_type").notNull(),
   receivedAt: timestamp("received_at", { withTimezone: true }).notNull().defaultNow(),
+  appliedAt: timestamp("applied_at", { withTimezone: true }),
 });
+
+/**
+ * Who has had a free month: one row per Clerk user, written when a firm the
+ * user created got its trial (src/lib/billing/store.ts, startBilling). A
+ * later firm by the same creator gets no trial. The row outlives the firm
+ * (tenant_id is set null if the tenant row is ever deleted). Global,
+ * service-written only, like stripe_webhook_events.
+ */
+export const userTrials = pgTable("user_trials", {
+  clerkUserId: text("clerk_user_id").primaryKey(),
+  tenantId: uuid("tenant_id").references(() => tenants.id, { onDelete: "set null" }),
+  startedAt: timestamp("started_at", { withTimezone: true }).notNull().defaultNow(),
+});
+
+/**
+ * Every call of the create-firm action, per Clerk user: the action refuses
+ * a user with FIRM_CREATION_DAILY_LIMIT attempts in the last day
+ * (src/lib/tenants/create-firm.ts). Global, service-written only; the daily
+ * job deletes rows older than seven days.
+ */
+export const firmCreationAttempts = pgTable("firm_creation_attempts", {
+  id: uuid("id").primaryKey().defaultRandom(),
+  clerkUserId: text("clerk_user_id").notNull(),
+  attemptedAt: timestamp("attempted_at", { withTimezone: true }).notNull().defaultNow(),
+}, (t) => ({
+  userTimeIdx: index("firm_creation_attempts_user_time_idx").on(t.clerkUserId, t.attemptedAt),
+}));
 
 // ---------------------------------------------------------------------------
 // Legal-update monitoring (src/services/monitoring/): the platform version of

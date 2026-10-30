@@ -2,7 +2,8 @@
 
 import { revalidatePath } from "next/cache";
 import type { z } from "zod";
-import { EDITOR_ROLES, ForbiddenRoleError, PROFILE_CONFIRM_ROLES, getCurrentTenant, requireRole } from "@/lib/tenant";
+import { EDITOR_ROLES, ForbiddenRoleError, PROFILE_CONFIRM_ROLES, getCurrentEntitledTenant, requireRole } from "@/lib/tenant";
+import { EntitlementLockedError } from "@/lib/billing/entitlement";
 import { practiceProfileSchema } from "@/lib/practice-profile/schema";
 import {
   PracticeProfileRequestError,
@@ -12,11 +13,12 @@ import {
   confirmVersion as confirmVersionService,
 } from "@/lib/practice-profile/service";
 
-// Each action checks the role itself, validates its browser-supplied input,
+// Each action starts with getCurrentEntitledTenant (a locked firm changes
+// nothing), checks the role itself, validates its browser-supplied input,
 // and returns expected refusals (role, validation, a stale page, an
-// unacknowledged escalation weakening) as { ok: false } rather than
-// throwing them. The service layer audits confirmation and acknowledged
-// escalation weakenings.
+// unacknowledged escalation weakening, the lock) as { ok: false } rather
+// than throwing them. The service layer audits confirmation and
+// acknowledged escalation weakenings.
 
 type ActionResult<T> = ({ ok: true } & T) | { ok: false; error: string };
 
@@ -31,7 +33,7 @@ async function run<T>(fn: () => Promise<ActionResult<T>>): Promise<ActionResult<
   try {
     return await fn();
   } catch (err) {
-    if (err instanceof PracticeProfileRequestError || err instanceof ForbiddenRoleError) {
+    if (err instanceof PracticeProfileRequestError || err instanceof ForbiddenRoleError || err instanceof EntitlementLockedError) {
       return { ok: false, error: err.message };
     }
     throw err;
@@ -44,7 +46,7 @@ function versionIdOrNull(versionId: unknown): string | null {
 
 /** Called while rendering the editor page: the open version to edit, created if there is none. */
 export async function startOrGetDraftAction() {
-  const { tenant, membership, userId } = await getCurrentTenant();
+  const { tenant, membership, userId } = await getCurrentEntitledTenant("edit the practice profile");
   requireRole(membership, EDITOR_ROLES, "edit the practice profile");
   const row = await startOrGetDraft(tenant.id, userId);
   return { id: row.id, versionNumber: row.versionNumber, status: row.status, profileJson: row.profileJson };
@@ -52,7 +54,7 @@ export async function startOrGetDraftAction() {
 
 export async function saveDraftAction(versionId: unknown, profile: unknown): Promise<ActionResult<{ versionNumber: number }>> {
   return run<{ versionNumber: number }>(async () => {
-    const { tenant, membership } = await getCurrentTenant();
+    const { tenant, membership } = await getCurrentEntitledTenant("edit the practice profile");
     requireRole(membership, EDITOR_ROLES, "edit the practice profile");
     const id = versionIdOrNull(versionId);
     if (!id) return { ok: false, error: "That version was not found." };
@@ -70,7 +72,7 @@ export async function proposeDraftAction(
   acknowledgeEscalationWeakening: unknown
 ): Promise<ActionResult<{ versionNumber: number }>> {
   return run<{ versionNumber: number }>(async () => {
-    const { tenant, membership, userId } = await getCurrentTenant();
+    const { tenant, membership, userId } = await getCurrentEntitledTenant("propose a practice profile version");
     requireRole(membership, EDITOR_ROLES, "propose a practice profile version");
     const id = versionIdOrNull(versionId);
     if (!id) return { ok: false, error: "That version was not found." };
@@ -91,7 +93,7 @@ export async function confirmVersionAction(
   input: unknown
 ): Promise<ActionResult<{ versionNumber: number }>> {
   return run<{ versionNumber: number }>(async () => {
-    const { tenant, membership, userId } = await getCurrentTenant();
+    const { tenant, membership, userId } = await getCurrentEntitledTenant("confirm a practice profile version");
     requireRole(membership, PROFILE_CONFIRM_ROLES, "confirm a practice profile version");
     const id = versionIdOrNull(versionId);
     if (!id) return { ok: false, error: "That version was not found." };

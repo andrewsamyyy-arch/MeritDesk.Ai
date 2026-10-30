@@ -73,8 +73,10 @@ export const AUDIT_ACTIONS = {
    * data to a third party. Never the arguments' text or what the tool returned.
    */
   connectorToolCall: "connector.tool_call",
-  /** The firm's free month started (with the tenant); after.trialEndsAt. */
+  /** The firm's free month started (with the tenant); after.trialEndsAt, after.creatorUserId. */
   billingTrialStarted: "billing.trial_started",
+  /** A new firm got no free month: its creator had already used one (after.creatorUserId, after.earlierTenantId); the firm starts locked. */
+  billingNoTrial: "billing.no_trial",
   /** An owner/admin was sent to Stripe Checkout to subscribe; after holds the seats and whether the first charge is deferred to the trial's end. */
   billingCheckoutStarted: "billing.checkout_started",
   /** An owner/admin opened the Stripe Customer Portal (cards, invoices, cancellation). */
@@ -86,10 +88,21 @@ export const AUDIT_ACTIONS = {
   billingSubscriptionUpdated: "billing.subscription_updated",
   /** Stripe reported a failed payment (after.invoiceId, after.graceEndsAt); the grace period began. */
   billingPaymentFailed: "billing.payment_failed",
-  /** The firm became locked (after.reason: trial_ended, subscription_canceled, subscription_unpaid, grace_ended). */
+  /** Stripe reported an invoice paid (resource_id is the invoice; after.amountCents, after.currency, after.periodStart, after.periodEnd, after.subscriptionId). */
+  billingInvoicePaid: "billing.invoice_paid",
+  /**
+   * The app canceled a Stripe subscription itself (resource_id is the subscription): after.reason is
+   * `superseded` (a newer live subscription replaced it; after.replacedBy) or `organization_deleted`.
+   */
+  billingSubscriptionCanceled: "billing.subscription_canceled",
+  /** The firm became locked (after.reason: trial_ended, no_trial, subscription_canceled, subscription_unpaid, subscription_paused, grace_ended). */
   billingLocked: "billing.locked",
   /** A locked firm regained access (after.reason: the entitlement reason now). */
   billingUnlocked: "billing.unlocked",
+  /** The operator set or cleared the firm's complimentary access (after.complimentary, after.operator) with npm run billing:comp. */
+  billingComplimentarySet: "billing.complimentary_set",
+  /** The firm's Clerk organization was deleted: the tenant is marked deleted (after.hadSubscription). */
+  tenantDeleted: "tenant.deleted",
 } as const;
 
 export type AuditAction = (typeof AUDIT_ACTIONS)[keyof typeof AUDIT_ACTIONS];
@@ -114,6 +127,8 @@ export const SYSTEM_ACTORS = {
   billingDaily: "system:billing-daily",
   /** The Clerk org-sync webhook creating a tenant and starting its free month. */
   orgSync: "system:org-sync",
+  /** The operator's command line (npm run billing:comp). */
+  billingCli: "system:billing-cli",
 } as const;
 
 export type AuditResourceType =
@@ -129,7 +144,8 @@ export type AuditResourceType =
   | "legal_update_run"
   | "connector_settings"
   | "connector_tool"
-  | "billing";
+  | "billing"
+  | "tenant";
 
 export type AuditEvent = {
   tenantId: string;

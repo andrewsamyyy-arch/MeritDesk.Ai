@@ -1,5 +1,7 @@
 import "server-only";
-import type { PgBoss, Queue } from "pg-boss";
+import { sql } from "drizzle-orm";
+import { fromDrizzle, type PgBoss, type Queue } from "pg-boss";
+import type { db } from "@/db/client";
 import type { EmailKind, EmailParams } from "@/lib/email/templates";
 import { getBoss } from "./boss";
 
@@ -18,6 +20,13 @@ import { getBoss } from "./boss";
 // email_sends makes a completed one final. A failed send is retried a few
 // times with backoff; after that the daily job (for reminders) or a
 // redelivered Stripe event (for receipts) queues it again.
+//
+// A sender inside a database transaction passes it (`tx`): pg-boss then
+// writes the job through that transaction (its Drizzle adapter), so the
+// job commits with the change that called for it, or not at all. pg-boss's
+// tables live in the same database (QUEUE_DATABASE_URL is a direct
+// connection to it) and are owned by the same runtime role, so the app's
+// pooled connection can write them.
 //
 // billing-daily: once a day, src/lib/billing/daily.ts locks firms whose
 // free month or subscription ended, queues the reminders that are due and
@@ -69,16 +78,18 @@ export function billingEmailSingletonKey(data: Pick<BillingEmailJobData, "tenant
 /**
  * Queues one email. Returns the job id, or null when the same email is
  * already queued or in flight. `startAfterSeconds` delays it (a welcome
- * waits for Clerk's membership events to land).
+ * waits for Clerk's membership events to land); `tx` writes the job in that
+ * transaction (see above).
  */
 export async function enqueueBillingEmail<K extends EmailKind>(
   data: BillingEmailJobData<K>,
-  options: { startAfterSeconds?: number } = {}
+  options: { startAfterSeconds?: number; tx?: typeof db } = {}
 ): Promise<string | null> {
   const boss = await getBoss();
   await ensureBillingQueues(boss);
   return boss.send(BILLING_EMAIL_QUEUE, data, {
     singletonKey: billingEmailSingletonKey(data),
     ...(options.startAfterSeconds ? { startAfter: options.startAfterSeconds } : {}),
+    ...(options.tx ? { db: fromDrizzle(options.tx, sql) } : {}),
   });
 }

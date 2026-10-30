@@ -148,7 +148,22 @@ migrations and the seeded skills.
    `organization.*` and `organizationMembership.*`.
 2. Copy its signing secret:
    `fly secrets set -a <web-app-name> CLERK_WEBHOOK_SECRET=<real value>`.
-3. Open the app and sign up. The app asks for the firm's name, creates the
+3. In Clerk, Configure > Organizations: turn **Allow user-created
+   organizations** off (or, if you leave it on, set the organization limit
+   to a custom limit of 1 per user). The app creates each firm itself from
+   its Create firm form, which refuses a second firm for a person who
+   already belongs to one, limits a user to 3 attempts a day, and gives the
+   free month once per person (README "Trial, billing and emails"); with
+   the switch on, Clerk's own components would let a user create
+   organizations without those checks and start a new free month each
+   time. On the Roles & Permissions page, give the creator role
+   (`org:owner_admin`) only the system permissions Clerk requires of a
+   creator role, which include Delete organization: when an owner does
+   delete the organization in Clerk, the app marks the firm deleted,
+   cancels its Stripe subscription at once with proration and makes the
+   firm unreachable, and only the operator can bring it back, by hand.
+   Do not add `org:sys_profile:delete` to any other role.
+4. Open the app and sign up. The app asks for the firm's name, creates the
    firm (you become its owner), starts its free month and lands you on the
    Connect page. Firms created in the Clerk dashboard instead get their
    free month from the webhook.
@@ -193,12 +208,19 @@ has its own keys, its own Product and Price, and its own webhook endpoint.
    The dashboard's Event deliveries tab shows each delivery and the app's
    answer (200 applied, 200 "Already processed" for a redelivery, 400 for a
    bad signature, 500 when it could not be applied, which Stripe retries).
-4. **The Customer Portal.** Dashboard > Settings > Billing > Customer portal
-   (dashboard.stripe.com/settings/billing/portal): activate it and let
-   customers update payment methods, view invoices and cancel subscriptions
-   (cancel at the end of the period; do not let them change quantities,
-   the app sets seats from the firm's members). Without this, Manage billing
-   on the Billing page fails with a message saying so.
+   The app does not read the event's payload beyond the ids in it: it
+   retrieves the subscription and invoice from Stripe with
+   `STRIPE_SECRET_KEY` and applies that, so the web app needs the secret
+   key as well as the webhook secret.
+4. **The Customer Portal.** Nothing to set up in the dashboard: the app
+   creates its own portal configuration the first time Manage billing is
+   used in each mode (`src/lib/billing/portal.ts`, found again by its
+   metadata and brought back to the app's settings on every start) and
+   opens every portal session with it. It lets customers update the card,
+   see invoices, change the billing email and address, and cancel at the
+   end of the period; quantities, plans and pausing are off (the app sets
+   seats from the firm's members). Edits made to that configuration in
+   the dashboard (Settings > Billing > Customer portal) do not stick.
 5. **Stripe's own emails.** Dashboard > Settings > Business > Customer
    emails: keep **Successful payments** off (the app sends its own receipt
    with Stripe's invoice link, so firms would get two) and keep

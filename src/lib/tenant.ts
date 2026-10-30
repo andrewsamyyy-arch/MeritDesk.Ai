@@ -1,8 +1,9 @@
 import "server-only";
 import { auth } from "@clerk/nextjs/server";
-import { and, eq } from "drizzle-orm";
+import { and, eq, isNull } from "drizzle-orm";
 import { withServiceContext } from "@/db/client";
 import { tenants, memberships } from "@/db/schema";
+import { requireEntitled, type Entitlement } from "@/lib/billing/entitlement";
 import { mapClerkRole, type MembershipRole } from "@/lib/roles";
 
 export {
@@ -37,8 +38,8 @@ export function hasRole(membership: { role: MembershipRole }, allowed: readonly 
 
 /**
  * Refuses the action unless the membership's role is one of `allowed`.
- * Every mutating Server Action calls this (after getCurrentTenant) before it
- * touches data; `action` completes the sentence "Your role cannot ...".
+ * Every mutating Server Action calls this (after getCurrentEntitledTenant)
+ * before it touches data; `action` completes the sentence "Your role cannot ...".
  */
 export function requireRole(
   membership: { role: MembershipRole },
@@ -66,6 +67,12 @@ export function requireRole(
  * fail, be retried hours later or arrive out of order, so a stored role can
  * be stale (an old promotion landing after a demotion). The membership row
  * must still exist: it is how the app knows the user belongs to the tenant.
+ *
+ * This does not check the firm's billing state: pages render the lock
+ * screen themselves (src/app/AppShell.tsx), and the Billing page and its
+ * actions must work while the firm is locked. Everything else under
+ * src/app/(app) that changes or discloses data starts with
+ * getCurrentEntitledTenant below instead.
  */
 export async function getCurrentTenant() {
   const { userId, orgId, orgRole } = await auth();
@@ -76,6 +83,20 @@ export async function getCurrentTenant() {
     throw new NoActiveTenantError("No active organization selected");
   }
   return resolveTenantMembership(userId, orgId, orgRole);
+}
+
+/**
+ * getCurrentTenant plus the billing check (requireEntitled): the first line
+ * of every Server Action and route handler under src/app/(app) that
+ * changes the firm's data, costs the platform something or discloses data
+ * (README "Trial, billing and emails", "The lock"). A locked firm gets an
+ * EntitlementLockedError, whose message says to subscribe; the role check
+ * (requireRole) follows. `action` completes "... cannot <action> ...".
+ */
+export async function getCurrentEntitledTenant(action: string) {
+  const current = await getCurrentTenant();
+  const entitlement: Entitlement = await requireEntitled(current.tenant.id, action);
+  return { ...current, entitlement };
 }
 
 /** Why resolveTenantMembership found no tenant or no membership; the message is the one getCurrentTenant has always thrown. */
@@ -94,11 +115,17 @@ export class TenantResolutionError extends Error {
  * from a browser session: the connector (src/services/connector/auth.ts)
  * resolves the user and organization of an OAuth access token through it, so
  * both paths apply the same rules. `orgRole` is the role Clerk gives the user
- * in that organization now, which every requireRole decision uses.
+ * in that organization now, which every requireRole decision uses. A tenant
+ * whose organization was deleted (tenants.deleted_at) is treated as
+ * missing: nothing reaches a deleted firm.
  */
 export async function resolveTenantMembership(userId: string, orgId: string, orgRole: string | null | undefined) {
   const tenant = await withServiceContext(async (tx) => {
-    const rows = await tx.select().from(tenants).where(eq(tenants.clerkOrgId, orgId)).limit(1);
+    const rows = await tx
+      .select()
+      .from(tenants)
+      .where(and(eq(tenants.clerkOrgId, orgId), isNull(tenants.deletedAt)))
+      .limit(1);
     return rows[0] ?? null;
   });
 

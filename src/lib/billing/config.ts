@@ -28,6 +28,33 @@ export const LAPSED_REMINDER_COUNT = 3;
 
 export const DAY_MS = 24 * 60 * 60 * 1000;
 
+/**
+ * Stripe subscription statuses under which the firm is paying, or about to:
+ * these win over a stored, ended subscription, and a subscription in one of
+ * them is what "the firm has a subscription" means.
+ */
+export const LIVE_SUBSCRIPTION_STATUSES: ReadonlySet<string> = new Set(["active", "trialing", "past_due"]);
+/** Statuses with no unpaid invoice outstanding. */
+export const PAID_UP_SUBSCRIPTION_STATUSES: ReadonlySet<string> = new Set(["active", "trialing"]);
+/** Statuses a subscription never leaves: Stripe's own terminal states. A later event claiming otherwise for the same id is stale. */
+export const TERMINAL_SUBSCRIPTION_STATUSES: ReadonlySet<string> = new Set(["canceled", "incomplete_expired"]);
+
+export function isLiveSubscriptionStatus(status: string | null | undefined): boolean {
+  return status !== null && status !== undefined && LIVE_SUBSCRIPTION_STATUSES.has(status);
+}
+
+/** A subscription that still exists in Stripe (not canceled or expired): Checkout is refused while the firm has one. */
+export function isOpenSubscriptionStatus(status: string | null | undefined): boolean {
+  return status !== null && status !== undefined && !TERMINAL_SUBSCRIPTION_STATUSES.has(status);
+}
+
+/** How many times one user may call the create-firm action in a rolling day (src/lib/tenants/create-firm.ts). */
+export const FIRM_CREATION_DAILY_LIMIT = 3;
+/** A Stripe event claimed this long ago and not applied belonged to a request that died; the next delivery takes it over. */
+export const WEBHOOK_CLAIM_RECLAIM_MINUTES = 10;
+/** stripe_webhook_events (and firm_creation_attempts) rows older than this are pruned by the daily job. */
+export const WEBHOOK_EVENT_RETENTION_DAYS = 7;
+
 function intEnv(name: string, fallback: number, min: number, max: number): number {
   const raw = process.env[name]?.trim();
   if (!raw) return fallback;

@@ -44,6 +44,11 @@ export function stripePriceId(): string {
   return id;
 }
 
+/** STRIPE_PRICE_ID, or null when unset: the webhook and the daily job ignore subscriptions on any other Price. */
+export function stripePriceIdOrNull(): string | null {
+  return process.env.STRIPE_PRICE_ID?.trim() || null;
+}
+
 /** The webhook endpoint's signing secret (STRIPE_WEBHOOK_SECRET), or null when unset. */
 export function stripeWebhookSecret(): string | null {
   return process.env.STRIPE_WEBHOOK_SECRET?.trim() || null;

@@ -1,8 +1,8 @@
 "use server";
 
 import { revalidatePath } from "next/cache";
-import { EDITOR_ROLES, ForbiddenRoleError, getCurrentTenant, requireRole } from "@/lib/tenant";
-import { requireEntitled } from "@/lib/billing/entitlement";
+import { EDITOR_ROLES, ForbiddenRoleError, getCurrentEntitledTenant, requireRole } from "@/lib/tenant";
+import { EntitlementLockedError } from "@/lib/billing/entitlement";
 import {
   createMatter,
   addMatterParty,
@@ -14,6 +14,11 @@ import { matterDetailsInputSchema, matterIssuesMessage, newMatterInputSchema } f
 import { initiateDocumentUpload, getDocumentDownloadUrl, requestDocumentIngest } from "@/lib/documents/service";
 import { documentTypeEnum } from "@/db/schema";
 
+// Every action here starts with getCurrentEntitledTenant: a locked firm
+// (free month or subscription ended, README "Trial, billing and emails")
+// can neither change its matters and documents nor get a download link;
+// the error's message says to subscribe. The role check follows.
+
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 /**
@@ -22,10 +27,8 @@ const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
  * real YYYY-MM-DD dates) before anything is stored: skill runs read them.
  */
 export async function createMatterAction(input: unknown) {
-  const { tenant, membership, userId } = await getCurrentTenant();
+  const { tenant, membership, userId } = await getCurrentEntitledTenant("create matters");
   requireRole(membership, EDITOR_ROLES, "create matters");
-  // Work that a locked firm (free month or subscription ended) may not start; the message says to subscribe.
-  await requireEntitled(tenant.id, "create matters");
   const parsed = newMatterInputSchema.safeParse(input);
   if (!parsed.success) throw new Error(matterIssuesMessage(parsed.error));
   const row = await createMatter(tenant.id, userId, parsed.data);
@@ -36,9 +39,10 @@ export async function createMatterAction(input: unknown) {
 /**
  * The matter page's details form: status, venue, circuit, court and the key
  * dates. Expected refusals (invalid input, a role that may not edit, a
- * matter that is not this firm's) come back as { ok: false, error } rather
- * than as a thrown error, whose message production builds would hide. The
- * service records matter.update with the names of the changed fields.
+ * locked firm, a matter that is not this firm's) come back as
+ * { ok: false, error } rather than as a thrown error, whose message
+ * production builds would hide. The service records matter.update with the
+ * names of the changed fields.
  */
 export async function updateMatterDetailsAction(
   matterId: string,
@@ -48,8 +52,8 @@ export async function updateMatterDetailsAction(
   if (typeof matterId !== "string" || !UUID_RE.test(matterId)) {
     return { ok: false, error: "Invalid matter id." };
   }
-  const { tenant, membership, userId } = await getCurrentTenant();
   try {
+    const { tenant, membership, userId } = await getCurrentEntitledTenant("edit matter details");
     requireRole(membership, EDITOR_ROLES, "edit matter details");
     const parsed = matterDetailsInputSchema.safeParse(input);
     if (!parsed.success) return { ok: false, error: matterIssuesMessage(parsed.error) };
@@ -60,7 +64,9 @@ export async function updateMatterDetailsAction(
     }
     return { ok: true, changedFields };
   } catch (err) {
-    if (err instanceof MatterRequestError || err instanceof ForbiddenRoleError) return { ok: false, error: err.message };
+    if (err instanceof MatterRequestError || err instanceof ForbiddenRoleError || err instanceof EntitlementLockedError) {
+      return { ok: false, error: err.message };
+    }
     throw err;
   }
 }
@@ -75,7 +81,7 @@ export async function addMatterPartyAction(matterId: unknown, clientId: unknown,
   if (typeof matterId !== "string" || !UUID_RE.test(matterId)) throw new Error("Invalid matter id");
   if (typeof clientId !== "string" || !UUID_RE.test(clientId)) throw new Error("Invalid client id");
   if (!isMatterPartyRole(role)) throw new Error("Invalid role");
-  const { tenant, membership, userId } = await getCurrentTenant();
+  const { tenant, membership, userId } = await getCurrentEntitledTenant("add parties to a matter");
   requireRole(membership, EDITOR_ROLES, "add parties to a matter");
   const row = await addMatterParty(tenant.id, userId, matterId, clientId, role);
   revalidatePath(`/matters/${matterId}`);
@@ -92,9 +98,8 @@ export async function initiateDocumentUploadAction(params: {
   if (typeof params.matterId !== "string" || !UUID_RE.test(params.matterId)) {
     throw new Error("Invalid matter id");
   }
-  const { tenant, membership, userId } = await getCurrentTenant();
+  const { tenant, membership, userId } = await getCurrentEntitledTenant("upload documents");
   requireRole(membership, EDITOR_ROLES, "upload documents");
-  await requireEntitled(tenant.id, "upload documents");
   const result = await initiateDocumentUpload({
     tenantId: tenant.id,
     matterId: params.matterId,
@@ -118,9 +123,8 @@ export async function requestDocumentIngestAction(documentId: string) {
   if (typeof documentId !== "string" || !UUID_RE.test(documentId)) {
     throw new Error("Invalid document id");
   }
-  const { tenant, membership } = await getCurrentTenant();
+  const { tenant, membership } = await getCurrentEntitledTenant("queue document scans");
   requireRole(membership, EDITOR_ROLES, "queue document scans");
-  await requireEntitled(tenant.id, "queue document scans");
   const { matterId } = await requestDocumentIngest(tenant.id, documentId);
   revalidatePath(`/matters/${matterId}`);
 }
@@ -130,8 +134,9 @@ export async function getDocumentDownloadUrlAction(documentId: string) {
   if (typeof documentId !== "string" || !UUID_RE.test(documentId)) {
     throw new Error("Invalid document id");
   }
-  // Open to every role, read_only included. Refuses any document that has
-  // not passed the malware scan; audits every URL issued and every refusal.
-  const { tenant, userId } = await getCurrentTenant();
+  // Open to every role, read_only included, but not to a locked firm (a
+  // download discloses data). Refuses any document that has not passed the
+  // malware scan; audits every URL issued and every refusal.
+  const { tenant, userId } = await getCurrentEntitledTenant("download documents");
   return getDocumentDownloadUrl(tenant.id, documentId, userId);
 }

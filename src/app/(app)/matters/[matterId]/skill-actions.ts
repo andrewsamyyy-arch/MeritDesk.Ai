@@ -1,8 +1,8 @@
 "use server";
 
 import { revalidatePath } from "next/cache";
-import { EDITOR_ROLES, ForbiddenRoleError, getCurrentTenant, requireRole } from "@/lib/tenant";
-import { EntitlementLockedError, requireEntitled } from "@/lib/billing/entitlement";
+import { EDITOR_ROLES, ForbiddenRoleError, getCurrentEntitledTenant, requireRole } from "@/lib/tenant";
+import { EntitlementLockedError } from "@/lib/billing/entitlement";
 import { MAX_ATTORNEY_NOTE_CHARS } from "@/lib/skill-runs/snapshot";
 import { enqueueSkillRun, retrySkillRun, SkillRunRequestError } from "@/services/skill-runner/run";
 import { getSkillModule, isSupportedSkillName } from "@/services/skill-runner/skills";
@@ -14,9 +14,9 @@ type ActionResult = { ok: true } | { ok: false; error: string };
 /**
  * The run form's Run button: queues a run of `skillName` on the matter.
  * Expected refusals (an unknown skill, a note over the limit, a role that may
- * not run skills) come back as { ok: false, error } rather than as a thrown
- * error, whose message production builds would hide; anything else still
- * throws.
+ * not run skills, a locked firm, a full queue) come back as
+ * { ok: false, error } rather than as a thrown error, whose message
+ * production builds would hide; anything else still throws.
  */
 export async function triggerSkillRunAction(
   matterId: string,
@@ -41,11 +41,10 @@ export async function triggerSkillRunAction(
     };
   }
 
-  const { tenant, membership, userId } = await getCurrentTenant();
   try {
-    requireRole(membership, EDITOR_ROLES, "run skills");
     // A locked firm (free month or subscription ended) queues no runs: they spend the platform's model budget.
-    await requireEntitled(tenant.id, "run skills");
+    const { tenant, membership, userId } = await getCurrentEntitledTenant("run skills");
+    requireRole(membership, EDITOR_ROLES, "run skills");
     await enqueueSkillRun({
       tenantId: tenant.id,
       matterId,
@@ -70,18 +69,17 @@ export async function triggerSkillRunAction(
  * The Retry button on a failed run: queues a new run of the same skill with
  * the same case note (see retrySkillRun). Expected refusals (the run is not
  * failed, a retry is already in progress, the user's role may not run
- * skills) come back as { ok: false, error } rather than as a thrown error;
- * anything else still throws.
+ * skills, a locked firm) come back as { ok: false, error } rather than as a
+ * thrown error; anything else still throws.
  */
 export async function retrySkillRunAction(skillRunId: string): Promise<ActionResult> {
   // Arrives from the browser: check the shape before it reaches a uuid column.
   if (typeof skillRunId !== "string" || !UUID_RE.test(skillRunId)) {
     return { ok: false, error: "Invalid run id." };
   }
-  const { tenant, membership, userId } = await getCurrentTenant();
   try {
+    const { tenant, membership, userId } = await getCurrentEntitledTenant("retry skill runs");
     requireRole(membership, EDITOR_ROLES, "retry skill runs");
-    await requireEntitled(tenant.id, "retry skill runs");
     const { matterId } = await retrySkillRun({
       tenantId: tenant.id,
       skillRunId,

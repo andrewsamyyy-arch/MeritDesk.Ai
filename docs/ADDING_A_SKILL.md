@@ -27,6 +27,15 @@ For a skill named `<name>` (kebab-case, exactly the directory name under
 Insert every registry line in **alphabetical order by skill name**, so two
 skills added on parallel branches land on different lines.
 
+If the skill needs a new Server Action or route handler under `src/app/(app)`
+(a new form, a new download), its first line is
+`await getCurrentEntitledTenant("<what it does>")` from `src/lib/tenant.ts`,
+then `requireRole`: a firm whose free month or subscription has ended may
+not change or read anything but the Billing page (README "Trial, billing
+and emails", "The lock"). The worker already refuses to start a locked
+firm's queued run, and the connector already hides its tools, so a skill
+needs nothing more than that first line.
+
 Two maps outside the skill runner name skills and are kept by hand from the
 skills' own text. Add the new skill to them only when that text names it:
 `src/lib/practice-profile/ripple.ts` (when its SKILL.md says "Read

@@ -111,11 +111,26 @@ pg_roles WHERE rolname = current_user;` (both false).
 
    On the same Roles & Permissions page, set `org:owner_admin` as the
    **creator role** (the role's three-dot menu, "Set as creator role") and
-   give it at least the system permissions Clerk requires of a creator role
-   (manage members, read members, delete organization). A firm created in
-   the app's own Create firm form gets its creator the `org:owner_admin`
-   role through the Backend API whatever this setting says; the setting
-   covers firms created from Clerk's own components.
+   give it the system permissions Clerk requires of a creator role (manage
+   members, read members, delete organization) and no more. Clerk insists
+   on Delete organization for the creator role; do not give
+   `org:sys_profile:delete` to any other role. If an owner does delete the
+   organization in Clerk, the app marks the firm deleted, cancels its Stripe
+   subscription at once with proration and makes the firm unreachable; its
+   rows stay, and only the operator can bring it back, by hand ("Trial,
+   billing and emails", "Firm deletion"). A firm created in the app's own
+   Create firm form gets its creator the `org:owner_admin` role through the
+   Backend API whatever this setting says.
+
+   Under Configure > Organizations, turn **Allow user-created
+   organizations** off (or, failing that, set the organization limit to a
+   custom limit of 1 per user). The app's own Create firm form is the one
+   way a user gets a firm: it refuses a second firm for a person who already
+   belongs to one, limits a user to 3 attempts a day, and gives the free
+   month once per person. With the switch on, Clerk's components (the
+   organization switcher's "Create organization") would create organizations
+   without those checks, and every one of them would start a new free month
+   through the webhook.
 4. Copy the publishable key and secret key into `.env.local` as
    `NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY` and `CLERK_SECRET_KEY` (the worker
    needs the secret key too: it reads a firm's owner/admin email addresses
@@ -430,7 +445,7 @@ the change it records, through `recordAuditEvent` in
 | `document.download_blocked` | a download is refused because the file has not scanned clean (`after.reason`: `malware_scan_infected`, `malware_scan_pending` or `malware_scan_error`) | the user |
 | `skill_run.requested` | a run is queued, including a Retry (`after.retryOfRunId`) | the requesting user |
 | `skill_run.completed` | the worker records a run's report | `system:skill-run-worker` |
-| `skill_run.failed` | a run is marked failed (`after.reason`: `run_error`, `enqueue_failed`, `stuck_running`, `worker_stopped`, `never_started`, `worker_shutdown`) | `system:skill-run-worker`, `system:skill-run-queue`, `system:stuck-run-sweeper` or `system:worker-shutdown` |
+| `skill_run.failed` | a run is marked failed (`after.reason`: `run_error`, `enqueue_failed`, `stuck_running`, `worker_stopped`, `never_started`, `worker_shutdown`, `firm_locked`) | `system:skill-run-worker`, `system:skill-run-queue`, `system:stuck-run-sweeper` or `system:worker-shutdown` |
 | `practice_profile.confirm` | a practice profile version is confirmed and becomes active (value kept from before this list) | the confirming user |
 | `practice_profile.escalation_weakening_acknowledged` | a practice profile version that removes an escalation rule or turns off always escalate is proposed or confirmed with the acknowledgment ticked (`after.stage`: `propose` or `confirm`; `after.weakenings` lists each decision and change) | the proposing or confirming user |
 | `firm_identity.update` | the firm's letterhead details are created or changed (`after.changedFields` names the fields) | the user |
@@ -446,12 +461,17 @@ the change it records, through `recordAuditEvent` in
 | `legal_update.check_requested` | an owner/admin asks for a legal-update check now (`after.queued`) | the user |
 | `connector_settings.update` | an owner/admin turns the connector's case work or download links on or off (`before`/`after`: `caseWorkEnabled`, `allowDocumentDownloads`, `disclosureVersion`; `after.disclosureAcknowledged`) | the user |
 | `connector.tool_call` | a case-work tool of the Claude and ChatGPT connector is called, reads included (`resource_id` is the tool; `after.matterId`, `after.skillRunId` or `after.documentId`, `after.oauthClientId`, `after.outcome`; for `list_matters` also `after.matterIds` (at most 50), `after.filters`, `after.limit` and `after.offset`) | the user |
-| `billing.trial_started` | the firm's free month starts with the tenant (`after.trialEndsAt`) | the creating user, or `system:org-sync` |
-| `billing.checkout_started` | an owner/admin is sent to Stripe Checkout (`resource_id` is the session; `after.seats`, `after.firstChargeDeferredTo`) | the user |
+| `billing.trial_started` | the firm's free month starts with the tenant (`after.trialEndsAt`, `after.creatorUserId`) | the creating user, or `system:org-sync` |
+| `billing.no_trial` | a new firm got no free month because its creator had already used one (`after.creatorUserId`, `after.earlierTenantId`); a `billing.locked` with reason `no_trial` follows | the creating user, or `system:org-sync` |
+| `billing.checkout_started` | an owner/admin is sent to Stripe Checkout (`resource_id` is the session; `after.seats`, `after.firstChargeDeferredTo`, `after.expiredSessionId`) | the user |
 | `billing.portal_opened` | an owner/admin opens Stripe's Customer Portal | the user |
-| `billing.subscription_updated` | the subscription as the app knows it changed (`resource_id` is the subscription; `before`/`after`: `subscriptionStatus`, `seats`, `cancelAtPeriodEnd`, `currentPeriodEnd`, `pastDueSince`; `after.event` is the Stripe event, `daily_refresh` or `seats_synced`) | `system:stripe-webhook`, `system:billing-daily` or `system:org-sync` |
+| `billing.subscription_updated` | the subscription as the app knows it changed (`resource_id` is the subscription; `before`/`after`: `subscriptionId`, `subscriptionStatus`, `seats`, `cancelAtPeriodEnd`, `currentPeriodEnd`, `pastDueSince`; `after.event` is the Stripe event, `daily_refresh`, `daily_reconcile` or `seats_synced`) | `system:stripe-webhook`, `system:billing-daily` or `system:org-sync` |
+| `billing.subscription_canceled` | the app canceled a Stripe subscription at once, prorated (`resource_id` is the subscription; `after.reason`: `superseded` with `after.replacedBy`, or `organization_deleted`) | `system:stripe-webhook`, `system:billing-daily` or `system:org-sync` |
+| `billing.invoice_paid` | Stripe reported an invoice paid (`resource_id` is the invoice; `after.amountCents`, `after.currency`, `after.periodStart`, `after.periodEnd`, `after.seats`, `after.subscriptionId`) | `system:stripe-webhook` |
 | `billing.payment_failed` | Stripe reported a failed payment (`after.invoiceId`, `after.graceEndsAt`, `after.attempt`) | `system:stripe-webhook` |
-| `billing.locked` / `billing.unlocked` | the firm became locked (`after.reason`: `trial_ended`, `subscription_canceled`, `subscription_unpaid`, `subscription_paused`, `grace_ended`) or regained access | `system:stripe-webhook` or `system:billing-daily` |
+| `billing.locked` / `billing.unlocked` | the firm became locked (`after.reason`: `trial_ended`, `no_trial`, `subscription_canceled`, `subscription_unpaid`, `subscription_paused`, `grace_ended`) or regained access | `system:stripe-webhook`, `system:billing-daily`, `system:org-sync`, `system:billing-cli` or the creating user |
+| `billing.complimentary_set` | the operator gave the firm complimentary access or took it away with `npm run billing:comp` (`after.complimentary`, `after.operator`) | `system:billing-cli` |
+| `tenant.deleted` | the firm's Clerk organization was deleted; the tenant is marked deleted (`after.clerkOrgId`, `after.hadSubscription`, `after.subscriptionId`) | `system:org-sync` |
 
 Every row has the tenant, the actor (a Clerk user id, or a `system:` id for
 what the app does itself, with the user the run was for in
@@ -1106,104 +1126,210 @@ In short:
 
 ### Trial, billing and emails
 
-Every firm gets its first 30 days free, then pays $20 per user per month
-through Stripe. Subscribing and paying happen only on the website (the
-Billing page); the connector never asks for payment and only points a
-locked firm there. Code: `src/lib/billing/` (the free month, entitlement,
-Checkout and the portal, the Stripe webhook, seats, the daily job),
-`src/lib/email/` (templates, SES, recipients, the send log),
-`src/lib/tenants/` (firm creation and the org sync), `src/app/billing/`,
-`src/app/(app)/connect/`, `src/app/(public)/` (the landing, pricing, terms
-and privacy pages; terms and privacy are marked DRAFT for the firm's
-attorneys to finalize), `src/app/AppShell.tsx` (the lock screen and the
-banners). Migration `0014_billing.sql` adds `tenant_billing`,
-`email_sends` and `stripe_webhook_events`, and starts a free month for
-every tenant that already exists.
+Every firm gets its first 30 days free (once per person), then pays $20
+per user per month through Stripe. Subscribing and paying happen only on
+the website (the Billing page); the connector never asks for payment and
+only points a locked firm there. Code: `src/lib/billing/` (the free month,
+entitlement, Checkout and the portal, the Stripe webhook, seats, the daily
+job, complimentary access), `src/lib/email/` (templates, SES, recipients,
+the send log), `src/lib/tenants/` (firm creation, the org sync, the Clerk
+webhook's events), `src/app/billing/`, `src/app/(app)/connect/`,
+`src/app/(public)/` (the landing, pricing, terms and privacy pages; terms
+and privacy are marked DRAFT for the firm's attorneys to finalize),
+`src/app/AppShell.tsx` (the lock screen and the banners). Migration
+`0014_billing.sql` adds `tenant_billing`, `email_sends` and
+`stripe_webhook_events`, and starts a free month for every tenant that
+already exists (its backfill runs as the service role, since the tables
+force row-level security on their owner too); `0015_per_person_trials.sql`
+adds `user_trials`, `firm_creation_attempts`, `tenants.created_by_user_id`
+and `deleted_at`, and the billing columns named below.
 
 - **Signup.** A signed-out visitor to `/` sees the landing page; `/pricing`,
   `/terms` and `/privacy` are public too (`src/proxy.ts`, exact paths). After
-  sign-up, a user with no firm sees the Create firm form: the organization
-  is created in Clerk through the Backend API with the user as creator, the
-  user's role is set to `org:owner_admin`, and the tenant, its membership
-  and its free month are written at once (`src/lib/tenants/create-firm.ts`),
-  so nothing waits for the org-sync webhook (which then finds the rows). The
-  browser makes the firm active in the session and lands on `/connect`. A
-  firm created elsewhere (the Clerk dashboard, Clerk's components) gets its
-  tenant and free month from the webhook; if a session's firm is not synced
-  yet, the app offers a "Set up the firm" button that writes the rows.
+  sign-up, a user with no firm sees the Create firm form
+  (`src/lib/tenants/create-firm.ts`): the action refuses a user who already
+  belongs to a firm (in the app's rows or in Clerk) and a user who has
+  tried 3 times in the last day (`firm_creation_attempts`,
+  `FIRM_CREATION_DAILY_LIMIT`); then the organization is created in Clerk
+  through the Backend API with the user as creator, the user's role is set
+  to `org:owner_admin`, and the tenant (with `created_by_user_id`), its
+  membership and its billing row are written at once, so nothing waits for
+  the org-sync webhook (which then finds the rows). The browser makes the
+  firm active in the session and lands on `/connect`. In Clerk, "Allow
+  user-created organizations" is **off** ("Clerk" above), so this form is
+  the only way a user gets a firm and none of these checks can be skipped
+  through Clerk's own components. A firm created in the Clerk dashboard
+  gets its tenant and billing row from the webhook (`organization.created`,
+  with `created_by` as the creator when Clerk sends it); if a session's
+  firm is not synced yet, the app offers a "Set up the firm" button that
+  writes the rows.
 - **The free month** is `tenant_billing.trial_ends_at` (creation plus
-  `TRIAL_DAYS`, default 30), kept in the app, not in Stripe.
+  `TRIAL_DAYS`, default 30), kept in the app, not in Stripe, and given
+  **once per person**: when a firm is created, its creator's row is written
+  to `user_trials` (`clerk_user_id` primary key; `startBilling` in
+  `src/lib/billing/store.ts`), and a creator who already has one gets a
+  firm with `trial_ends_at` null, locked from the start (`billing.no_trial`
+  in the audit log, reason `no_trial`); its Billing page says the free
+  month was already used and Subscribe charges now. Both creation paths
+  (the form and the webhook) apply the rule through
+  `upsertTenantFromOrganization`. A firm with no known creator (the Clerk
+  dashboard) gets the month: there is nobody to pin it on.
 - **Entitlement.** `getEntitlement(tenantId)` (`src/lib/billing/entitlement.ts`)
   returns `{ state, reason, trialEndsAt, graceEndsAt, subscription, ... }`
   with `state` one of `trialing`, `active`, `past_due`, `locked`, computed
-  on every read and memoized per request: a live Stripe subscription
-  (`active`, or `trialing` when the firm subscribed during its free month)
-  wins; a failed payment keeps full access for `PAST_DUE_GRACE_DAYS` (7)
-  from `past_due_since` with a banner, then locks (`grace_ended`); otherwise
-  the free month until it ends; otherwise locked (`trial_ended`,
-  `subscription_canceled`, `subscription_unpaid`, `subscription_paused`).
-  Enforced everywhere: every page under `src/app/(app)` shows the lock
-  screen (Subscribe for the owner/admin, "ask your firm's owner" for the
-  rest) while the Billing page stays reachable (it lives in `src/app/billing`
-  for that reason); the Server Actions that create work (matters, clients,
-  uploads, scans, skill runs, retries, library imports) refuse with
-  `requireEntitled`; and the connector offers `get_connection_info` only. A
+  on every read and memoized per request: a complimentary firm is `active`
+  (`complimentary`); a live Stripe subscription (`active`, or `trialing`
+  when the firm subscribed during its free month) wins; a failed payment
+  keeps full access for `PAST_DUE_GRACE_DAYS` (7) from `past_due_since`
+  with a banner, then locks (`grace_ended`); otherwise the free month until
+  it ends; otherwise locked (`trial_ended`, `no_trial`,
+  `subscription_canceled`, `subscription_unpaid`, `subscription_paused`). A
   banner shows during the free month's last 7 days and during the grace
   period.
+- **The lock.** While a firm is locked nothing works but the Billing page
+  and sign-out: every page under `src/app/(app)` shows the lock screen
+  (Subscribe for the owner/admin, "ask your firm's owner" for the rest)
+  while the Billing page stays reachable (it lives in `src/app/billing` for
+  that reason); **every Server Action and route handler under
+  `src/app/(app)` starts with `getCurrentEntitledTenant(action)`**
+  (`src/lib/tenant.ts`: `getCurrentTenant` plus `requireEntitled`, which
+  throws `EntitlementLockedError` with a message that says to subscribe),
+  before its role check, whether it changes data (matters, clients,
+  parties, matter details, uploads, scans, skill runs and retries, the
+  firm identity and signatures, the connector settings, the practice
+  profile, legal-update reviews and checks, library imports) or discloses
+  it (document download URLs, the library's stored originals, a route
+  handler the layout's lock screen does not cover); only the Billing
+  page's actions and the onboarding actions use plain `getCurrentTenant`.
+  A new action copies the first line of any existing one; the rule is also
+  in `docs/ADDING_A_SKILL.md`. The worker re-reads the entitlement when it
+  goes to start a queued run and fails the run instead (`skill_run.failed`
+  with reason `firm_locked`; Retry works once the firm subscribes), and a
+  firm may have at most 25 runs waiting (`QUEUED_RUNS_PER_TENANT_MAX`). The
+  connector offers `get_connection_info` only.
 - **Subscribing** (owner/admin only, `BILLING_ROLES`): the Billing page shows
   the state, the member count (one seat per member, every role) and the
-  monthly amount. Subscribe creates a Stripe Checkout Session in
-  subscription mode for the per-user Price (`STRIPE_PRICE_ID`) with
-  `quantity` = member count, on a Stripe customer created once per tenant
-  (`metadata.tenant_id`) and reused; while the free month still has more
-  than two days to run, `subscription_data.trial_end` is set to the free
-  month's end so the first charge is then (Stripe needs a trial end at
-  least 48 hours out; closer to the end the card is charged at once).
-  Manage billing opens Stripe's Customer Portal (cards, invoices, cancel at
-  period end), which must be activated once in the Stripe dashboard
-  (DEPLOY.md). Both are audited.
+  monthly amount. Subscribe is refused while the firm has any subscription
+  that is not canceled (the portal is where that one is changed) and for a
+  complimentary firm. It creates a Stripe Checkout Session in subscription
+  mode for the per-user Price (`STRIPE_PRICE_ID`) with `quantity` = member
+  count, on a Stripe customer created once per tenant
+  (`metadata.tenant_id`) and reused; the session's `metadata.tenant_id` is
+  the one thing the webhook reads to find the firm. The Checkout Session
+  the firm opened before and did not finish (`checkout_session_id`) is
+  expired in Stripe first, so two open Checkout pages can never both end
+  in a subscription. While the free month still has more than two days to
+  run, `subscription_data.trial_end` is set to the free month's end so the
+  first charge is then (Stripe needs a trial end at least 48 hours out);
+  closer to the end, or for a firm with no free month, the card is charged
+  at once and the button says so. Manage billing opens Stripe's Customer
+  Portal with a configuration the app creates and maintains itself
+  (`src/lib/billing/portal.ts`: update the card, see invoices, cancel at
+  the end of the period, change the billing contact; no quantity or plan
+  changes, no pausing), so the dashboard's portal settings are not used.
+  Both are audited. Stripe is called between short transactions, never
+  inside one (`customers.create`, `sessions.expire`, `sessions.create`,
+  `subscriptions.update`, `subscriptions.cancel`). A refusal comes back to
+  the page as `?error=<code>`, mapped to fixed text
+  (`src/lib/billing/errors.ts`); the cause is logged, never put in the URL.
 - **The webhook** at `/api/webhooks/stripe` (public in `src/proxy.ts`,
-  signature verified with `STRIPE_WEBHOOK_SECRET` against the raw body,
-  idempotent by event id in `stripe_webhook_events`, applied in service
-  context) handles `checkout.session.completed`,
-  `customer.subscription.created`, `.updated`, `.deleted`, `invoice.paid`
-  and `invoice.payment_failed`, keeping `tenant_billing` in step
+  signature verified with `STRIPE_WEBHOOK_SECRET` against the raw body)
+  handles `checkout.session.completed`, `customer.subscription.created`,
+  `.updated`, `.deleted`, `invoice.paid` and `invoice.payment_failed`
+  (`src/lib/billing/stripe-webhook.ts`). It never applies the payload: it
+  retrieves the subscription (and an invoice, and its subscription) from
+  Stripe first, outside any transaction, then in one service-context
+  transaction claims the event id in `stripe_webhook_events`, locks the
+  firm's `tenant_billing` row `FOR UPDATE`, applies Stripe's current state,
+  queues the emails it calls for through pg-boss in that same transaction,
+  and marks the claim `applied_at`; it commits as a whole or answers 500
+  before anything is committed (Stripe retries). A redelivered id is
+  answered 200 "Already processed"; a claim older than 10 minutes with no
+  `applied_at` (the request died) is taken over by the next delivery; rows
+  older than 7 days are pruned by the daily job. `applySubscription`
+  (`src/lib/billing/subscription-sync.ts`) keeps `tenant_billing` in step
   (`subscription_status`, seats, `current_period_end`,
-  `cancel_at_period_end`, `past_due_since`, `locked_at`). Events arrive in
-  any order: an event for a subscription other than the stored one is
-  applied only while that subscription is live, so an old subscription's
-  cancellation never overwrites the new one. A failure to apply releases the
-  event id and answers 500, so Stripe retries.
+  `cancel_at_period_end`, `past_due_since`, `subscription_created_at`,
+  `locked_at`) and refuses, in order: a subscription whose item is not on
+  `STRIPE_PRICE_ID` (logged, applied false); one of a customer other than
+  the firm's stored customer; for the stored subscription, a live status
+  after a terminal one (`canceled`, `incomplete_expired`); a different
+  subscription that is not live or is older (Stripe's `created`) than the
+  stored one. A newer live subscription replaces the stored one, and if
+  the stored one is still open in Stripe it is canceled at once with
+  proration after the commit (`billing.subscription_canceled`, reason
+  `superseded`), so a firm is never billed twice; a quantity that differs
+  from the member count is set right after the commit. The checkout event
+  is accepted only with `metadata.tenant_id` and only when its customer is
+  the firm's stored customer. Every paid invoice is audited
+  (`billing.invoice_paid`: amount, currency, period, seats). A stale
+  `invoice.payment_failed` (the invoice is paid or void by now) records
+  nothing.
 - **Seats.** When the Clerk webhook adds or removes a membership, the
   subscription's one item is set to the member count (Stripe prorates by
-  default) and `seats` stored; the daily job does the same for every
-  subscribed firm, so a missed delivery is made good within a day.
+  default) and `seats` stored; the Stripe webhook does the same when a
+  subscription event's quantity differs from the member count; and the
+  daily job first brings the firm's membership rows in step with Clerk's
+  organization membership list (rows added, roles updated, rows removed;
+  skipped when the list cannot be read whole or is empty) and then sets
+  the seats for every subscribed firm, so a missed delivery is made good
+  within a day.
+- **Firm deletion.** `organization.deleted` from Clerk marks the tenant
+  deleted (`tenants.deleted_at`, a soft delete: the rows, the audit log,
+  the billing history and the creator's used free month stay), removes its
+  membership rows, cancels a live Stripe subscription at once with
+  proration (`billing.subscription_canceled`, reason `organization_deleted`,
+  and `tenant.deleted`), and from then on `getCurrentTenant`, the connector,
+  the daily job and the emails all skip the firm. Nothing restores a
+  deleted firm but the operator, by hand. Do not give the creator role
+  `org:sys_profile:delete` beyond what Clerk requires ("Clerk" above).
 - **Emails** (`src/lib/email/`, plain text plus a simple HTML copy, no
-  special characters) go to the firm's owner/admin members, whose primary
-  addresses are read from Clerk when sending and never stored beyond the
-  count. Each is sent once per tenant and occasion through `email_sends`
-  (unique on tenant, kind and dedupe key): the **welcome** (the free month,
-  the Connect page, the connector address) at firm creation; the free
-  month's **last week** and **last day** reminders and the **trial ended**
-  notice (keyed by the trial's end); the **subscription confirmation**
-  (keyed by the subscription); a **receipt** after every paid invoice with
-  an amount, with the amount, billing period, seats and Stripe's hosted
-  invoice link (keyed by the invoice); an **upcoming renewal** notice 7 days
-  before each period ends (keyed by the period end); a **renew reminder** 3
-  days before a scheduled cancellation takes effect; **payment failed**,
-  naming the grace period's end and Manage billing (keyed by the invoice);
-  and after a subscription lapses and the firm is locked, a **subscribe
-  again** reminder on lock day, then 7 and 14 days later, at most three.
-  Every email is one pg-boss job on the `billing-email` queue (one in flight
-  per tenant, kind and key; retried on an SES error), worked by the worker;
-  the daily job (`billing-daily`, 09:00 US Central, single-flight) queues
-  the reminders due, records locks and unlocks, refreshes each subscribed
-  firm's subscription from Stripe and reconciles seats. Without
-  `SES_FROM_ADDRESS` each email is logged and skipped; the worker needs
-  `CLERK_SECRET_KEY`, `STRIPE_SECRET_KEY` and `CONNECTOR_PUBLIC_ORIGIN` (the
-  links). In the Stripe dashboard, keep Stripe's own "successful payments"
-  customer emails off (Settings > Business > Customer emails) so firms do
-  not get two receipts; the app's receipt links to Stripe's hosted invoice.
+  special characters) go to the firm's owner/admin members, at their
+  **verified** addresses only (the primary when it is verified, else the
+  first verified one), read from Clerk when sending (through
+  `@clerk/backend`, which loads in the worker; `@clerk/nextjs/server` pulls
+  in Next's client-side navigation module and does not) and never stored
+  beyond the count. Each is sent at most once per tenant and occasion through
+  `email_sends` (unique on tenant, kind and dedupe key): the row is the
+  claim, inserted before SES is called, filled with SES's message id after,
+  and deleted when SES refuses (so the retry sends); a crash in between
+  leaves the claim, and the email is never sent twice. The kinds: the
+  **welcome** (the free month, or that there is none, the Connect page, the
+  connector address) at firm creation; the free month's **last week** and
+  **last day** reminders and the **trial ended** notice (keyed by the
+  trial's end); the **subscription confirmation** (keyed by the
+  subscription); a **receipt** after every paid invoice with an amount,
+  with the amount, billing period, seats and Stripe's hosted invoice link
+  (keyed by the invoice); an **upcoming renewal** notice 7 days before each
+  period ends (keyed by the period end); a **renew reminder** 3 days before
+  a scheduled cancellation takes effect; **payment failed**, naming the
+  grace period's end and Manage billing (keyed by the invoice); and after a
+  subscription lapses and the firm is locked, a **subscribe again**
+  reminder on lock day, then 7 and 14 days later, at most three. Every
+  email is one pg-boss job on the `billing-email` queue (one in flight per
+  tenant, kind and key; retried on an SES error), written in the
+  transaction of the change that calls for it, worked by the worker; the
+  daily job (`billing-daily`, 09:00 US Central, single-flight) queues the
+  reminders due, records locks and unlocks, refreshes each subscribed
+  firm's subscription from Stripe, cancels any extra subscription Stripe
+  holds for the firm's customer (and adopts a live one the app missed),
+  reconciles memberships and seats, and prunes old webhook and attempt
+  rows. Without `SES_FROM_ADDRESS` each email is logged and skipped; the
+  worker needs `CLERK_SECRET_KEY`, `STRIPE_SECRET_KEY` and
+  `CONNECTOR_PUBLIC_ORIGIN` (the links). In the Stripe dashboard, keep
+  Stripe's own "successful payments" customer emails off (Settings >
+  Business > Customer emails) so firms do not get two receipts; the app's
+  receipt links to Stripe's hosted invoice.
+- **Complimentary access** (the operator's own firm):
+  `tenant_billing.complimentary` makes the firm entitled without a
+  subscription and stops its billing emails. It is set only from the
+  command line, `npm run billing:comp -- <tenant id> on` (`off` takes it
+  away; without `on`/`off` it prints the firm's standing), against
+  `DATABASE_URL` in service context, and every change is audited as
+  `billing.complimentary_set` with the operating system user who ran it.
+  The tenant id is `tenants.id` (`SELECT id, name FROM tenants`). A
+  complimentary firm with a Stripe subscription still pays it: cancel it
+  in the portal or the dashboard.
 - **Setup:** `npm run stripe:setup` creates the Product "MeritDesk.AI" and
   the $20 per-unit monthly Price with `STRIPE_SECRET_KEY` and prints
   `STRIPE_PRICE_ID` (idempotent, by lookup key). Environment: `STRIPE_SECRET_KEY`,
@@ -1211,11 +1337,10 @@ every tenant that already exists.
   (30), `PAST_DUE_GRACE_DAYS` (7); the rest is in DEPLOY.md ("Billing with
   Stripe", "Emails with SES").
 - **Limits.** No taxes or VAT handling (enable Stripe Tax and
-  `automatic_tax` if needed), no annual plan, no complimentary firms (the
-  operator's own firm has to subscribe too, or its row is edited by hand),
-  no refunds in code, and the terms and privacy pages are drafts. The
-  rows of `tenant_billing` are not deleted when a firm leaves; nothing
-  here cancels a Stripe subscription on tenant deletion.
+  `automatic_tax` if needed), no annual plan, no refunds in code (a
+  superseded or deleted firm's subscription is canceled with proration,
+  which credits the customer's balance), and the terms and privacy pages
+  are drafts. The rows of `tenant_billing` are never deleted.
 
 ### Running document generation locally (I-130 expedite build and drafting skills)
 
@@ -1283,12 +1408,16 @@ matching item in "5. First deploy checklist" has been done.
   notified when runs fail or the worker is down, beyond the run status on
   the matter page and the worker's logs.
 - **Billing has not run against Stripe or SES.** Self-serve signup, the
-  free month, Stripe Checkout, the Customer Portal, the webhook, seat sync
-  and the emails are built ("Trial, billing and emails") and checked
-  in-process against PGlite with constructed, signed Stripe events; the
-  first real Checkout, webhook delivery, portal session and SES send are
-  on the first deploy checklist. Taxes, refunds and an annual plan are
-  not built.
+  free month (once per person), Stripe Checkout, the Customer Portal and
+  its code-managed configuration, the webhook (retrieving every object
+  from Stripe, out-of-order and stale events, superseded subscriptions),
+  seat sync, membership reconciliation, firm deletion, complimentary
+  access and the emails are built ("Trial, billing and emails") and
+  checked in-process against PGlite with constructed, signed Stripe
+  events and stubbed Stripe and Clerk calls; the first real Checkout,
+  webhook delivery, portal session, subscription cancellation and SES
+  send are on the first deploy checklist. Taxes, refunds and an annual
+  plan are not built.
 - **The library** holds what its collectors have collected. Every
   collector has run live from a development machine, but none has run in
   the deployed worker against Postgres, and its history is empty until the
@@ -1557,19 +1686,44 @@ figures in `fly.worker.toml` are estimates until the load items are done.
 - [ ] **Seats.** Invite a member: the subscription's quantity in Stripe goes
   up within seconds (`billing.subscription_updated` with `seats_synced`);
   remove them: it goes down.
-- [ ] **Portal.** Manage billing opens Stripe's portal (it must be activated
-  in the dashboard first); cancel at period end there and the Billing page
-  says Subscription ending.
+- [ ] **Portal.** Manage billing opens Stripe's portal with the app's own
+  configuration (the dashboard's Customer portal page then lists
+  "MeritDesk.AI (managed by the app)"): the card, invoices and cancel at
+  period end are offered, quantities and plans are not; cancel at period
+  end there and the Billing page says Subscription ending.
+- [ ] **One subscription.** With a firm subscribed, Subscribe is gone from
+  the Billing page and `/billing?error=already_subscribed` shows the fixed
+  text; a second Checkout started before the first completed (two tabs)
+  ends with one subscription live and the other canceled with proration
+  (`billing.subscription_canceled`, reason `superseded`).
+- [ ] **Second firm.** The same user signs out, signs up again with another
+  address, is invited to no firm, and creates a firm: it works. The owner
+  of an existing firm opening the Create firm form (by removing their
+  membership first) gets a firm with no free month (`billing.no_trial`,
+  the lock screen says to subscribe, Subscribe says "charges now"); a
+  fourth attempt in a day is refused.
 - [ ] **Lock.** Set a test firm's `trial_ends_at` to yesterday and its
   `subscription_status` to null in the database: every page shows the lock
-  screen, the Billing page still opens, a skill run is refused, and the
-  connector's `tools/list` offers `get_connection_info` only. The next
-  daily job (or `boss.send("billing-daily")` from a script) records
-  `billing.locked` and sends the trial-ended email once.
+  screen, the Billing page still opens, every form is refused (a client, a
+  matter detail, a signature upload, the connector switch), a document
+  download link is refused, a queued run is failed by the worker with
+  reason `firm_locked`, and the connector's `tools/list` offers
+  `get_connection_info` only. The next daily job (or
+  `boss.send("billing-daily")` from a script) records `billing.locked` and
+  sends the trial-ended email once.
 - [ ] **Failed payment.** With Stripe's test clock or the `4000 0000 0000 0341`
   card on a renewal, `invoice.payment_failed` sets `past_due_since`, the
   banner shows the grace period's end, and the payment-failed email
-  arrives; a paid invoice clears it and the receipt arrives.
+  arrives; a paid invoice clears it, `billing.invoice_paid` is recorded and
+  the receipt arrives.
+- [ ] **Deletion.** Delete a test firm's organization in Clerk: its
+  subscription is canceled in Stripe at once (`billing.subscription_canceled`,
+  reason `organization_deleted`), `tenants.deleted_at` is set, and a
+  session that still names the organization sees the "not set up" screen,
+  never the firm's data.
+- [ ] **Complimentary.** `npm run billing:comp -- <tenant id> on` against the
+  deployed database unlocks the operator's firm without a subscription and
+  `billing.complimentary_set` is recorded; `off` locks it again.
 
 **Uploads and the tools**
 

@@ -21,8 +21,9 @@ const ROLE_LABELS: Record<string, string> = {
 function billingLine(entitlement: Entitlement, billingUrl: string): string {
   switch (entitlement.state) {
     case "trialing":
-      return `Free month: ${entitlement.trialDaysLeft === 1 ? "1 day" : `${entitlement.trialDaysLeft} days`} left (ends ${formatDay(entitlement.trialEndsAt)}). The firm's owner subscribes on the website, never here: ${billingUrl}`;
+      return `Free month: ${entitlement.trialDaysLeft === 1 ? "1 day" : `${entitlement.trialDaysLeft} days`} left${entitlement.trialEndsAt ? ` (ends ${formatDay(entitlement.trialEndsAt)})` : ""}. The firm's owner subscribes on the website, never here: ${billingUrl}`;
     case "active":
+      if (entitlement.reason === "complimentary") return `Access: complimentary (no subscription needed). Billing is managed on the website: ${billingUrl}`;
       return entitlement.subscription?.cancelAtPeriodEnd && entitlement.subscription.currentPeriodEnd
         ? `Subscription: ends ${formatDay(entitlement.subscription.currentPeriodEnd)} (cancellation scheduled); the firm's owner can renew it at ${billingUrl}`
         : `Subscription: active${entitlement.subscription?.currentPeriodEnd ? `, next payment ${formatDay(entitlement.subscription.currentPeriodEnd)}` : ""}. Billing is managed on the website: ${billingUrl}`;

@@ -1,6 +1,7 @@
 import Link from "next/link";
 import { PRODUCT_NAME, formatDay, formatUsd } from "@/lib/billing/config";
 import { lockedReasonText, type Entitlement } from "@/lib/billing/entitlement";
+import { billingErrorText } from "@/lib/billing/errors";
 import { getBillingOverview } from "@/lib/billing/service";
 import { BILLING_ROLES, getCurrentTenant, hasRole } from "@/lib/tenant";
 import { openBillingPortalAction, startCheckoutAction } from "./actions";
@@ -8,9 +9,11 @@ import { openBillingPortalAction, startCheckoutAction } from "./actions";
 // The firm's billing (README "Trial, billing and emails"): where the free
 // month stands or what the subscription is, the seats (one per member) and
 // the monthly amount, and for the owner/admin the two buttons: Subscribe
-// (Stripe Checkout) and Manage billing (Stripe's Customer Portal: cards,
+// (Stripe Checkout) and Manage billing (Stripe's Customer Portal: card,
 // invoices, cancellation). Subscription and payment happen only here,
 // never inside Claude. Reachable while the firm is locked (./layout.tsx).
+// An action's refusal arrives as ?error=<code> and is shown as fixed text
+// (src/lib/billing/errors.ts), never as text from the URL.
 
 const buttonClass = "rounded-md bg-black px-4 py-2 text-sm font-medium text-white disabled:opacity-50 dark:bg-white dark:text-black";
 const secondaryButtonClass = "rounded-md border border-black/15 px-4 py-2 text-sm font-medium dark:border-white/20";
@@ -25,9 +28,12 @@ function statusLines(entitlement: Entitlement, memberCount: number, monthlyCents
     case "trialing":
       return {
         title: `Free month, ${entitlement.trialDaysLeft === 1 ? "1 day" : `${entitlement.trialDaysLeft} days`} left`,
-        detail: `It ends on ${formatDay(entitlement.trialEndsAt)}. Subscribe before then to keep the app and the connector working; the first charge is when the free month ends.`,
+        detail: `It ends on ${entitlement.trialEndsAt ? formatDay(entitlement.trialEndsAt) : "its last day"}. Subscribe before then to keep the app and the connector working; the first charge is when the free month ends.`,
       };
     case "active":
+      if (entitlement.reason === "complimentary") {
+        return { title: "Complimentary access", detail: `${PRODUCT_NAME} is open to this firm without a subscription, by arrangement with the platform's operator.` };
+      }
       return {
         title: sub?.cancelAtPeriodEnd ? "Subscription ending" : "Subscribed",
         detail: sub?.cancelAtPeriodEnd
@@ -42,6 +48,12 @@ function statusLines(entitlement: Entitlement, memberCount: number, monthlyCents
         detail: `Stripe could not charge the card on file. Full access continues until ${entitlement.graceEndsAt ? formatDay(entitlement.graceEndsAt) : "the grace period ends"}; update the card under Manage billing. Stripe retries the payment on its own.`,
       };
     case "locked":
+      if (entitlement.reason === "no_trial") {
+        return {
+          title: "No free month: subscribe to start",
+          detail: `The free month is given once per person, and this firm's creator already had one with another firm, so ${PRODUCT_NAME} is locked until the firm subscribes. Subscribe charges the card now, ${formatUsd(monthlyCents)} for ${memberCount} ${memberCount === 1 ? "user" : "users"}, and unlocks the app and the connector at once.`,
+        };
+      }
       return {
         title: "Locked",
         detail: `${PRODUCT_NAME} is locked because ${lockedReasonText(entitlement)}. Nothing is deleted; subscribing unlocks the app and the connector at once.`,
@@ -55,7 +67,7 @@ export default async function BillingPage({ searchParams }: PageProps<"/billing"
   const overview = await getBillingOverview(tenant.id);
   const params = await searchParams;
   const checkout = first(params.checkout);
-  const error = first(params.error);
+  const error = billingErrorText(first(params.error));
   const { entitlement, memberCount, monthlyCents, seatPriceCents } = overview;
   const status = statusLines(entitlement, memberCount, monthlyCents);
 
@@ -64,9 +76,9 @@ export default async function BillingPage({ searchParams }: PageProps<"/billing"
       <div className="flex flex-col gap-2">
         <h1 className="text-xl font-semibold">Billing</h1>
         <p className="text-sm text-black/60 dark:text-white/60">
-          {PRODUCT_NAME} is free for the firm&apos;s first 30 days, then {formatUsd(seatPriceCents)} per user per month.
-          The subscription renews automatically, and a receipt comes by email after every payment. Payment is handled
-          by Stripe on this site, never inside Claude.
+          {PRODUCT_NAME} is free for a firm&apos;s first 30 days (once per person), then {formatUsd(seatPriceCents)} per user per
+          month. The subscription renews automatically, and a receipt comes by email after every payment. Payment is
+          handled by Stripe on this site, never inside Claude.
         </p>
       </div>
 
@@ -108,8 +120,8 @@ export default async function BillingPage({ searchParams }: PageProps<"/billing"
             </div>
           )}
           <div>
-            <dt className="text-black/60 dark:text-white/60">Free month ends</dt>
-            <dd>{formatDay(entitlement.trialEndsAt)}</dd>
+            <dt className="text-black/60 dark:text-white/60">Free month {entitlement.trialEndsAt ? "ends" : ""}</dt>
+            <dd>{entitlement.trialEndsAt ? formatDay(entitlement.trialEndsAt) : "none (already used by the firm's creator)"}</dd>
           </div>
         </dl>
         <p className="text-xs text-black/60 dark:text-white/60">
@@ -129,7 +141,7 @@ export default async function BillingPage({ searchParams }: PageProps<"/billing"
             {overview.canSubscribe && (
               <form action={startCheckoutAction}>
                 <button type="submit" className={buttonClass}>
-                  Subscribe
+                  {overview.chargesNow ? "Subscribe (charges now)" : "Subscribe"}
                 </button>
               </form>
             )}
@@ -148,8 +160,13 @@ export default async function BillingPage({ searchParams }: PageProps<"/billing"
         )}
         <p className="text-xs text-black/60 dark:text-white/60">
           Subscribe opens Stripe Checkout for {memberCount} {memberCount === 1 ? "seat" : "seats"}
-          {entitlement.state === "trialing" ? "; the card is charged when the free month ends" : ""}. Manage billing opens
-          Stripe&apos;s portal to change the card, download invoices, or cancel at the end of the period.
+          {entitlement.state === "trialing" && !overview.chargesNow
+            ? "; the card is charged when the free month ends"
+            : overview.canSubscribe
+              ? "; the card is charged right away"
+              : ""}
+          . Manage billing opens Stripe&apos;s portal to change the card, download invoices, or cancel at the end of the
+          period; seats cannot be changed there, they follow the firm&apos;s members.
         </p>
       </section>
 

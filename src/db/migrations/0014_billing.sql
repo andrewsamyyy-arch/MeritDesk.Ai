@@ -84,6 +84,12 @@ CREATE POLICY service_only ON "stripe_webhook_events"
   USING (current_setting('app.is_service_role', true) = 'true')
   WITH CHECK (current_setting('app.is_service_role', true) = 'true');--> statement-breakpoint
 -- Every tenant that exists before billing did starts its free month now.
+-- tenant_billing has FORCE ROW LEVEL SECURITY, which binds the owner role
+-- that runs migrations too (unless it is a superuser or has BYPASSRLS), so
+-- the backfill runs as the service role: set_config(..., true) is local to
+-- the migration's transaction, and without it the INSERT fails the
+-- tenant_isolation policy's WITH CHECK.
+SELECT set_config('app.is_service_role', 'true', true);--> statement-breakpoint
 INSERT INTO "tenant_billing" ("tenant_id", "trial_ends_at")
   SELECT "id", now() + interval '30 days' FROM "tenants"
   ON CONFLICT ("tenant_id") DO NOTHING;

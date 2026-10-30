@@ -1,18 +1,20 @@
 "use server";
 
 import { revalidatePath } from "next/cache";
-import { getCurrentTenant } from "@/lib/tenant";
-import { EntitlementLockedError, requireEntitled } from "@/lib/billing/entitlement";
+import { getCurrentEntitledTenant } from "@/lib/tenant";
+import { EntitlementLockedError } from "@/lib/billing/entitlement";
 import { importFromOfficialSite, isLibraryImportAdmin, LibraryImportForbiddenError } from "@/services/library/import-service";
 import { IMPORT_MAX_BYTES } from "@/services/library/manual-import";
 
 // The one thing /library/import does: hand the app a page or file a
-// platform operator saved from an official site. The operator check is the
-// first thing it does (and importFromOfficialSite checks it again); the
-// files are read here and checked, parsed and stored by the library's own
-// import (src/services/library/manual-import.ts), which writes the audit
-// log row whatever the outcome. Expected refusals come back as
-// { ok: false } rather than being thrown.
+// platform operator saved from an official site. The operator imports from
+// a firm's session, so a locked firm (free month or subscription ended)
+// imports nothing (getCurrentEntitledTenant); the operator check follows
+// (and importFromOfficialSite checks it again); the files are read here
+// and checked, parsed and stored by the library's own import
+// (src/services/library/manual-import.ts), which writes the audit log row
+// whatever the outcome. Expected refusals come back as { ok: false } rather
+// than being thrown.
 
 export type ImportActionState =
   | null
@@ -37,15 +39,15 @@ function text(value: FormDataEntryValue | null): string {
 }
 
 export async function importFromOfficialSiteAction(_previous: ImportActionState, formData: FormData): Promise<ImportActionState> {
-  const { tenant, userId } = await getCurrentTenant();
-  if (!isLibraryImportAdmin(userId)) return { ok: false, message: new LibraryImportForbiddenError().message };
-  // The operator imports from a firm's session; a locked firm (free month or subscription ended) imports nothing.
+  let tenant;
+  let userId;
   try {
-    await requireEntitled(tenant.id, "import into the library");
+    ({ tenant, userId } = await getCurrentEntitledTenant("import into the library"));
   } catch (err) {
     if (err instanceof EntitlementLockedError) return { ok: false, message: err.message };
     throw err;
   }
+  if (!isLibraryImportAdmin(userId)) return { ok: false, message: new LibraryImportForbiddenError().message };
 
   const code = text(formData.get("source"));
   const url = text(formData.get("url"));

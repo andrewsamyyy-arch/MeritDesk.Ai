@@ -24,7 +24,8 @@ export type EmailKind =
 type Links = { billingUrl: string | null };
 
 export type EmailParams = {
-  welcome: Links & { firmName: string; trialEndsAt: string; connectUrl: string | null; connectorUrl: string | null };
+  /** trialEndsAt is null for a firm that got no free month (its creator had used one): the email says to subscribe instead. */
+  welcome: Links & { firmName: string; trialEndsAt: string | null; connectUrl: string | null; connectorUrl: string | null };
   trial_reminder_7d: Links & { firmName: string; trialEndsAt: string; seats: number };
   trial_reminder_1d: Links & { firmName: string; trialEndsAt: string; seats: number };
   trial_ended: Links & { firmName: string; trialEndsAt: string };
@@ -95,9 +96,11 @@ function billingLink(url: string | null, label = "Billing page"): Paragraph {
 
 const RENDERERS: { [K in EmailKind]: (p: EmailParams[K]) => RenderedEmail } = {
   welcome: (p) =>
-    compose(`Welcome to ${PRODUCT_NAME}: your free month has started`, [
+    compose(p.trialEndsAt ? `Welcome to ${PRODUCT_NAME}: your free month has started` : `Welcome to ${PRODUCT_NAME}`, [
       `Hello,`,
-      `${p.firmName} now has ${PRODUCT_NAME}. The firm's free month runs until ${day(p.trialEndsAt)}. After that it is ${formatUsd(SEAT_PRICE_CENTS)} per user per month, and you subscribe on the website when you are ready.`,
+      p.trialEndsAt
+        ? `${p.firmName} now has ${PRODUCT_NAME}. The firm's free month runs until ${day(p.trialEndsAt)}. After that it is ${formatUsd(SEAT_PRICE_CENTS)} per user per month, and you subscribe on the website when you are ready.`
+        : `${p.firmName} now has ${PRODUCT_NAME}. The free month is given once per person, and you have had yours with another firm, so this firm starts locked: subscribe on the Billing page (${formatUsd(SEAT_PRICE_CENTS)} per user per month, charged when you subscribe) to open it.`,
       `The next step is to add the ${PRODUCT_NAME} connector to Claude. The Connect page walks through it for Claude (Free, Pro and Max plans, and Team and Enterprise plans) and for ChatGPT.`,
       { label: "Connect page", url: p.connectUrl, fallback: `Connect page: open ${PRODUCT_NAME}, then Connect.` },
       ...(p.connectorUrl ? [`The connector address to paste into Claude is ${p.connectorUrl}.`] : []),

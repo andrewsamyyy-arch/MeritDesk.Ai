@@ -8,6 +8,10 @@ export type SkillRunJobData = {
   tenantId: string;
 };
 
+// How many of one tenant's runs may wait "queued" at once; enqueueSkillRun
+// (src/services/skill-runner/run.ts) refuses the next one until some start.
+export const QUEUED_RUNS_PER_TENANT_MAX = 25;
+
 // How long pg-boss lets a skill-run job stay active before it fails it. A
 // run's own wall clock (RUN_DEADLINE_MS in run.ts) is an hour shorter, so a
 // live run always records its own outcome first.

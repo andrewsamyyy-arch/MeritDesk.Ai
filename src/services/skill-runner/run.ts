@@ -1,9 +1,10 @@
 import "server-only";
 import Anthropic from "@anthropic-ai/sdk";
-import { and, desc, eq, inArray, sql } from "drizzle-orm";
-import { withTenantContext } from "@/db/client";
+import { and, count, desc, eq, inArray, sql } from "drizzle-orm";
+import { withTenantContext, type TenantTransactionRunner } from "@/db/client";
 import { skillDefinitions, skillRuns, matters, documents, practiceProfileVersions } from "@/db/schema";
 import { AUDIT_ACTIONS, SYSTEM_ACTORS, recordAuditEvent } from "@/lib/audit/service";
+import { lockedReasonText, readEntitlement, type Entitlement } from "@/lib/billing/entitlement";
 import { failUnfinishedSkillRun } from "@/lib/skill-runs/service";
 import { describeErrorForLog, safeErrorMessage } from "@/lib/errors/safe-error";
 import type { MembershipRole } from "@/lib/roles";
@@ -42,6 +43,7 @@ import {
 import type { VerificationLogEntry } from "./verification-log";
 import { getBoss } from "@/services/queue/boss";
 import {
+  QUEUED_RUNS_PER_TENANT_MAX,
   SKILL_RUN_JOB_EXPIRE_SECONDS,
   SKILL_RUN_JOB_HEARTBEAT_SECONDS,
   SKILL_RUN_QUEUE,
@@ -148,6 +150,56 @@ export class SkillRunRequestError extends Error {
 }
 
 /**
+ * Refuses a new run while the firm already has QUEUED_RUNS_PER_TENANT_MAX
+ * runs waiting: a backlog beyond that is never useful, and a loop queuing
+ * runs (a script, a misbehaving connector client) must not pile up work.
+ * Counted inside the enqueue transaction; two enqueues in the same instant
+ * can overshoot by one, which is fine. Exported for the check script.
+ */
+export async function assertQueueCapacity(tx: Parameters<typeof recordAuditEvent>[0], tenantId: string): Promise<void> {
+  const [row] = await tx
+    .select({ n: count() })
+    .from(skillRuns)
+    .where(and(eq(skillRuns.tenantId, tenantId), eq(skillRuns.status, "queued")));
+  const queued = Number(row?.n ?? 0);
+  if (queued >= QUEUED_RUNS_PER_TENANT_MAX) {
+    throw new SkillRunRequestError(
+      `The firm already has ${queued} runs waiting to start (the limit is ${QUEUED_RUNS_PER_TENANT_MAX}). Wait for some of them to finish before queuing more.`
+    );
+  }
+}
+
+/**
+ * The worker's first step for a job: a run whose firm has become locked
+ * (free month or subscription ended) since it was queued is failed, audited
+ * as skill_run.failed with reason firm_locked, instead of started: a run
+ * spends the platform's model budget. Returns true when the run was
+ * refused. `inTenant` is the transaction runner (the check script passes
+ * PGlite's). Exported for the check script.
+ */
+export async function refuseRunWhenLocked(
+  params: { skillRunId: string; tenantId: string; entitlement: Entitlement },
+  inTenant: TenantTransactionRunner = withTenantContext
+): Promise<boolean> {
+  if (params.entitlement.state !== "locked") return false;
+  const changed = await failUnfinishedSkillRun(
+    {
+      tenantId: params.tenantId,
+      skillRunId: params.skillRunId,
+      fromStatuses: ["queued"],
+      errorMessage:
+        `This run did not start: ${lockedReasonText(params.entitlement)}. ` +
+        "The firm's owner can subscribe on the Billing page; then use Retry to run it again.",
+      actor: SYSTEM_ACTORS.skillRunWorker,
+      reason: "firm_locked",
+    },
+    inTenant
+  );
+  if (changed) console.warn(`processSkillRun: SkillRun ${params.skillRunId} refused: tenant ${params.tenantId} is locked (${params.entitlement.reason})`);
+  return true;
+}
+
+/**
  * Fast path: records the SkillRun as "queued" and hands it to the pg-boss
  * worker (see src/worker.ts), then returns immediately. The actual agentic
  * loop runs in processSkillRun below, out-of-process, so this no longer
@@ -218,6 +270,7 @@ export async function enqueueSkillRun(params: {
         throw new SkillRunRequestError("A retry of this run is already queued or running.");
       }
     }
+    await assertQueueCapacity(tx, tenantId);
 
     const [skillDef] = await tx
       .select()
@@ -422,6 +475,10 @@ export async function retrySkillRun(params: {
  * row in the same transaction.
  */
 export async function processSkillRun(skillRunId: string, tenantId: string): Promise<void> {
+  // The firm's billing state as of now, not as of the enqueue: a run queued
+  // moments before the lock does not start (src/lib/billing/entitlement.ts).
+  if (await refuseRunWhenLocked({ skillRunId, tenantId, entitlement: await readEntitlement(tenantId) })) return;
+
   const run = await withTenantContext(tenantId, async (tx) => {
     const [claimed] = await tx
       .update(skillRuns)

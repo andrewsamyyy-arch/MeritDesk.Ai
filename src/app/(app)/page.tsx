@@ -10,7 +10,7 @@ export default async function DashboardPage() {
   const entitlement = await getEntitlement(tenant.id);
   const standing =
     entitlement.state === "trialing"
-      ? `Free month until ${formatDay(entitlement.trialEndsAt)} (${entitlement.trialDaysLeft === 1 ? "1 day" : `${entitlement.trialDaysLeft} days`} left).`
+      ? `Free month until ${entitlement.trialEndsAt ? formatDay(entitlement.trialEndsAt) : "its last day"} (${entitlement.trialDaysLeft === 1 ? "1 day" : `${entitlement.trialDaysLeft} days`} left).`
       : entitlement.state === "active"
         ? "Subscribed."
         : entitlement.state === "past_due"
