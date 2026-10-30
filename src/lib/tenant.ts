@@ -6,6 +6,7 @@ import { tenants, memberships } from "@/db/schema";
 import { mapClerkRole, type MembershipRole } from "@/lib/roles";
 
 export {
+  BILLING_ROLES,
   CONNECTOR_SETTINGS_ROLES,
   EDITOR_ROLES,
   FIRM_IDENTITY_EDIT_ROLES,

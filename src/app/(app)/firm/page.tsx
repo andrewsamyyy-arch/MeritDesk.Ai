@@ -1,3 +1,4 @@
+import Link from "next/link";
 import { headers } from "next/headers";
 import { CONNECTOR_SETTINGS_ROLES, FIRM_IDENTITY_EDIT_ROLES, getCurrentTenant, hasRole } from "@/lib/tenant";
 import { getFirmIdentityPageData } from "@/lib/firm-identity/service";
@@ -55,6 +56,13 @@ export default async function FirmPage() {
 
       <FirmIdentityForm initialIdentity={identity} canEdit={canEdit} />
       <AttorneyRoster attorneys={attorneys} canEdit={canEdit} />
+      <p className="text-sm text-black/70 dark:text-white/70">
+        Adding the connector to Claude or ChatGPT, step by step, is on the{" "}
+        <Link href="/connect" className="underline">
+          Connect page
+        </Link>
+        . The switches below decide what the connector may read.
+      </p>
       <ConnectorSettings
         initialSettings={connectorSettings}
         canManage={canManageConnector}

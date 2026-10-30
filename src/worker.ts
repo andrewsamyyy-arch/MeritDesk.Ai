@@ -16,6 +16,7 @@ import {
 } from "./services/queue/document-ingest-job";
 import { STUCK_RUN_SWEEP_CRON, STUCK_RUN_SWEEP_QUEUE } from "./services/queue/stuck-run-sweep-job";
 import { registerMonitoringJobs } from "./services/queue/monitoring-worker";
+import { registerBillingJobs } from "./services/queue/billing-worker";
 import { registerLibraryJobs, stopLibraryJobs } from "./services/library/jobs";
 import { registerEoirStatsJobs, stopEoirStatsJobs } from "./services/library/adapters/eoir-statistics/jobs";
 import {
@@ -185,6 +186,14 @@ async function main() {
   // so the reverse import would be a cycle. boss.stop() in shutdown() stops
   // its worker along with these.
   await registerMonitoringJobs(boss);
+
+  // Billing (src/services/queue/billing-worker.ts, README "Trial, billing
+  // and emails"): the email queue (welcome, reminders, receipts, sent
+  // through SES to each firm's owner/admins) and the daily job that locks
+  // firms whose free month or subscription ended, queues the reminders due
+  // and keeps seats in step with Stripe. Needs CLERK_SECRET_KEY on the
+  // worker for the recipients; without SES_FROM_ADDRESS it logs and skips.
+  await registerBillingJobs(boss);
 
   // The library (src/services/library/jobs.ts, docs/LIBRARY.md): its daily
   // run per source, its backfill chunks and the hourly backfill kick, each

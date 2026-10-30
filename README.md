@@ -15,6 +15,8 @@ terms, or enter payment details on your behalf — those steps below are yours.
 
 You'll need four things before this app can run for real. Free/starter tiers
 are enough to develop against; costs only show up as you get real usage.
+Billing (Stripe) and emails (Amazon SES) are set up later, in DEPLOY.md
+("Billing with Stripe", "Emails with SES"); the app runs without them.
 
 ### Neon (Postgres database)
 
@@ -106,8 +108,19 @@ pg_roles WHERE rolname = current_user;` (both false).
    the user who queued it, and only runs queued by an owner/admin or attorney
    put a stored signature image on a generated document (see "Firm
    identity").
+
+   On the same Roles & Permissions page, set `org:owner_admin` as the
+   **creator role** (the role's three-dot menu, "Set as creator role") and
+   give it at least the system permissions Clerk requires of a creator role
+   (manage members, read members, delete organization). A firm created in
+   the app's own Create firm form gets its creator the `org:owner_admin`
+   role through the Backend API whatever this setting says; the setting
+   covers firms created from Clerk's own components.
 4. Copy the publishable key and secret key into `.env.local` as
-   `NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY` and `CLERK_SECRET_KEY`.
+   `NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY` and `CLERK_SECRET_KEY` (the worker
+   needs the secret key too: it reads a firm's owner/admin email addresses
+   from Clerk when it sends billing emails, see "Trial, billing and
+   emails").
 5. Once you have a public URL for the app (even a temporary tunnel while
    developing), add a webhook endpoint at `<your-domain>/api/webhooks/clerk`,
    subscribed to `organization.*` and `organizationMembership.*` events. Copy
@@ -237,10 +250,11 @@ malware scan and text extraction" below.
 
 Then:
 
-1. Open http://localhost:3000, sign up, and create your firm's organization
-   in Clerk when prompted.
-2. The Clerk webhook (see above) needs to actually reach your machine for
-   the tenant to get created — while developing locally without a public
+1. Open http://localhost:3000, sign up, and create your firm in the Create
+   firm form (it creates the Clerk organization, makes you its owner, starts
+   the free month, and lands you on the Connect page).
+2. The Clerk webhook (see above) keeps memberships in step and creates the
+   tenant for a firm made outside the app — while developing locally without a public
    URL, use a tunnel (e.g. `ngrok http 3000`) and point the Clerk webhook at
    the tunnel's URL instead of localhost.
 3. Go to **Practice Profile** and run through the setup — every skill run
@@ -432,6 +446,12 @@ the change it records, through `recordAuditEvent` in
 | `legal_update.check_requested` | an owner/admin asks for a legal-update check now (`after.queued`) | the user |
 | `connector_settings.update` | an owner/admin turns the connector's case work or download links on or off (`before`/`after`: `caseWorkEnabled`, `allowDocumentDownloads`, `disclosureVersion`; `after.disclosureAcknowledged`) | the user |
 | `connector.tool_call` | a case-work tool of the Claude and ChatGPT connector is called, reads included (`resource_id` is the tool; `after.matterId`, `after.skillRunId` or `after.documentId`, `after.oauthClientId`, `after.outcome`; for `list_matters` also `after.matterIds` (at most 50), `after.filters`, `after.limit` and `after.offset`) | the user |
+| `billing.trial_started` | the firm's free month starts with the tenant (`after.trialEndsAt`) | the creating user, or `system:org-sync` |
+| `billing.checkout_started` | an owner/admin is sent to Stripe Checkout (`resource_id` is the session; `after.seats`, `after.firstChargeDeferredTo`) | the user |
+| `billing.portal_opened` | an owner/admin opens Stripe's Customer Portal | the user |
+| `billing.subscription_updated` | the subscription as the app knows it changed (`resource_id` is the subscription; `before`/`after`: `subscriptionStatus`, `seats`, `cancelAtPeriodEnd`, `currentPeriodEnd`, `pastDueSince`; `after.event` is the Stripe event, `daily_refresh` or `seats_synced`) | `system:stripe-webhook`, `system:billing-daily` or `system:org-sync` |
+| `billing.payment_failed` | Stripe reported a failed payment (`after.invoiceId`, `after.graceEndsAt`, `after.attempt`) | `system:stripe-webhook` |
+| `billing.locked` / `billing.unlocked` | the firm became locked (`after.reason`: `trial_ended`, `subscription_canceled`, `subscription_unpaid`, `subscription_paused`, `grace_ended`) or regained access | `system:stripe-webhook` or `system:billing-daily` |
 
 Every row has the tenant, the actor (a Clerk user id, or a `system:` id for
 what the app does itself, with the user the run was for in
@@ -1073,6 +1093,129 @@ In short:
   clients), and optionally `CONNECTOR_REQUIRED_SCOPE`,
   `CONNECTOR_RUN_SKILL_DAILY_LIMIT`, `CONNECTOR_IP_REQUESTS_PER_MINUTE`,
   `CONNECTOR_IP_AUTH_FAILURES_PER_MINUTE` and, rarely, `CLERK_OAUTH_ISSUER`.
+- **Locked firms:** while a firm's free month or subscription has ended
+  ("Trial, billing and emails" below), `tools/list` offers
+  `get_connection_info` only, and every other call is refused with the
+  state and the Billing page's URL (`CONNECTOR_PUBLIC_ORIGIN` plus
+  `/billing`). During the free month `get_connection_info` says how many
+  days are left. Subscribing happens on the website, never in Claude.
+- **The Connect page** (`/connect`) is where a new firm lands and what the
+  welcome email, the landing page, the Firm page and the nav point to: the
+  connector address with a copy button and the steps for Claude (Free, Pro
+  and Max; Team and Enterprise) and ChatGPT.
+
+### Trial, billing and emails
+
+Every firm gets its first 30 days free, then pays $20 per user per month
+through Stripe. Subscribing and paying happen only on the website (the
+Billing page); the connector never asks for payment and only points a
+locked firm there. Code: `src/lib/billing/` (the free month, entitlement,
+Checkout and the portal, the Stripe webhook, seats, the daily job),
+`src/lib/email/` (templates, SES, recipients, the send log),
+`src/lib/tenants/` (firm creation and the org sync), `src/app/billing/`,
+`src/app/(app)/connect/`, `src/app/(public)/` (the landing, pricing, terms
+and privacy pages; terms and privacy are marked DRAFT for the firm's
+attorneys to finalize), `src/app/AppShell.tsx` (the lock screen and the
+banners). Migration `0014_billing.sql` adds `tenant_billing`,
+`email_sends` and `stripe_webhook_events`, and starts a free month for
+every tenant that already exists.
+
+- **Signup.** A signed-out visitor to `/` sees the landing page; `/pricing`,
+  `/terms` and `/privacy` are public too (`src/proxy.ts`, exact paths). After
+  sign-up, a user with no firm sees the Create firm form: the organization
+  is created in Clerk through the Backend API with the user as creator, the
+  user's role is set to `org:owner_admin`, and the tenant, its membership
+  and its free month are written at once (`src/lib/tenants/create-firm.ts`),
+  so nothing waits for the org-sync webhook (which then finds the rows). The
+  browser makes the firm active in the session and lands on `/connect`. A
+  firm created elsewhere (the Clerk dashboard, Clerk's components) gets its
+  tenant and free month from the webhook; if a session's firm is not synced
+  yet, the app offers a "Set up the firm" button that writes the rows.
+- **The free month** is `tenant_billing.trial_ends_at` (creation plus
+  `TRIAL_DAYS`, default 30), kept in the app, not in Stripe.
+- **Entitlement.** `getEntitlement(tenantId)` (`src/lib/billing/entitlement.ts`)
+  returns `{ state, reason, trialEndsAt, graceEndsAt, subscription, ... }`
+  with `state` one of `trialing`, `active`, `past_due`, `locked`, computed
+  on every read and memoized per request: a live Stripe subscription
+  (`active`, or `trialing` when the firm subscribed during its free month)
+  wins; a failed payment keeps full access for `PAST_DUE_GRACE_DAYS` (7)
+  from `past_due_since` with a banner, then locks (`grace_ended`); otherwise
+  the free month until it ends; otherwise locked (`trial_ended`,
+  `subscription_canceled`, `subscription_unpaid`, `subscription_paused`).
+  Enforced everywhere: every page under `src/app/(app)` shows the lock
+  screen (Subscribe for the owner/admin, "ask your firm's owner" for the
+  rest) while the Billing page stays reachable (it lives in `src/app/billing`
+  for that reason); the Server Actions that create work (matters, clients,
+  uploads, scans, skill runs, retries, library imports) refuse with
+  `requireEntitled`; and the connector offers `get_connection_info` only. A
+  banner shows during the free month's last 7 days and during the grace
+  period.
+- **Subscribing** (owner/admin only, `BILLING_ROLES`): the Billing page shows
+  the state, the member count (one seat per member, every role) and the
+  monthly amount. Subscribe creates a Stripe Checkout Session in
+  subscription mode for the per-user Price (`STRIPE_PRICE_ID`) with
+  `quantity` = member count, on a Stripe customer created once per tenant
+  (`metadata.tenant_id`) and reused; while the free month still has more
+  than two days to run, `subscription_data.trial_end` is set to the free
+  month's end so the first charge is then (Stripe needs a trial end at
+  least 48 hours out; closer to the end the card is charged at once).
+  Manage billing opens Stripe's Customer Portal (cards, invoices, cancel at
+  period end), which must be activated once in the Stripe dashboard
+  (DEPLOY.md). Both are audited.
+- **The webhook** at `/api/webhooks/stripe` (public in `src/proxy.ts`,
+  signature verified with `STRIPE_WEBHOOK_SECRET` against the raw body,
+  idempotent by event id in `stripe_webhook_events`, applied in service
+  context) handles `checkout.session.completed`,
+  `customer.subscription.created`, `.updated`, `.deleted`, `invoice.paid`
+  and `invoice.payment_failed`, keeping `tenant_billing` in step
+  (`subscription_status`, seats, `current_period_end`,
+  `cancel_at_period_end`, `past_due_since`, `locked_at`). Events arrive in
+  any order: an event for a subscription other than the stored one is
+  applied only while that subscription is live, so an old subscription's
+  cancellation never overwrites the new one. A failure to apply releases the
+  event id and answers 500, so Stripe retries.
+- **Seats.** When the Clerk webhook adds or removes a membership, the
+  subscription's one item is set to the member count (Stripe prorates by
+  default) and `seats` stored; the daily job does the same for every
+  subscribed firm, so a missed delivery is made good within a day.
+- **Emails** (`src/lib/email/`, plain text plus a simple HTML copy, no
+  special characters) go to the firm's owner/admin members, whose primary
+  addresses are read from Clerk when sending and never stored beyond the
+  count. Each is sent once per tenant and occasion through `email_sends`
+  (unique on tenant, kind and dedupe key): the **welcome** (the free month,
+  the Connect page, the connector address) at firm creation; the free
+  month's **last week** and **last day** reminders and the **trial ended**
+  notice (keyed by the trial's end); the **subscription confirmation**
+  (keyed by the subscription); a **receipt** after every paid invoice with
+  an amount, with the amount, billing period, seats and Stripe's hosted
+  invoice link (keyed by the invoice); an **upcoming renewal** notice 7 days
+  before each period ends (keyed by the period end); a **renew reminder** 3
+  days before a scheduled cancellation takes effect; **payment failed**,
+  naming the grace period's end and Manage billing (keyed by the invoice);
+  and after a subscription lapses and the firm is locked, a **subscribe
+  again** reminder on lock day, then 7 and 14 days later, at most three.
+  Every email is one pg-boss job on the `billing-email` queue (one in flight
+  per tenant, kind and key; retried on an SES error), worked by the worker;
+  the daily job (`billing-daily`, 09:00 US Central, single-flight) queues
+  the reminders due, records locks and unlocks, refreshes each subscribed
+  firm's subscription from Stripe and reconciles seats. Without
+  `SES_FROM_ADDRESS` each email is logged and skipped; the worker needs
+  `CLERK_SECRET_KEY`, `STRIPE_SECRET_KEY` and `CONNECTOR_PUBLIC_ORIGIN` (the
+  links). In the Stripe dashboard, keep Stripe's own "successful payments"
+  customer emails off (Settings > Business > Customer emails) so firms do
+  not get two receipts; the app's receipt links to Stripe's hosted invoice.
+- **Setup:** `npm run stripe:setup` creates the Product "MeritDesk.AI" and
+  the $20 per-unit monthly Price with `STRIPE_SECRET_KEY` and prints
+  `STRIPE_PRICE_ID` (idempotent, by lookup key). Environment: `STRIPE_SECRET_KEY`,
+  `STRIPE_PRICE_ID`, `STRIPE_WEBHOOK_SECRET`, `SES_FROM_ADDRESS`, `TRIAL_DAYS`
+  (30), `PAST_DUE_GRACE_DAYS` (7); the rest is in DEPLOY.md ("Billing with
+  Stripe", "Emails with SES").
+- **Limits.** No taxes or VAT handling (enable Stripe Tax and
+  `automatic_tax` if needed), no annual plan, no complimentary firms (the
+  operator's own firm has to subscribe too, or its row is edited by hand),
+  no refunds in code, and the terms and privacy pages are drafts. The
+  rows of `tenant_billing` are not deleted when a firm leaves; nothing
+  here cancels a Stripe subscription on tenant deletion.
 
 ### Running document generation locally (I-130 expedite build and drafting skills)
 
@@ -1139,8 +1282,13 @@ matching item in "5. First deploy checklist" has been done.
   Retry is manual), and stuck runs are failed by the sweep, but nobody is
   notified when runs fail or the worker is down, beyond the run status on
   the matter page and the worker's logs.
-- **No self-serve signup or billing.** Tenants are onboarded by hand
-  (create their Clerk organization, they sign up, done).
+- **Billing has not run against Stripe or SES.** Self-serve signup, the
+  free month, Stripe Checkout, the Customer Portal, the webhook, seat sync
+  and the emails are built ("Trial, billing and emails") and checked
+  in-process against PGlite with constructed, signed Stripe events; the
+  first real Checkout, webhook delivery, portal session and SES send are
+  on the first deploy checklist. Taxes, refunds and an annual plan are
+  not built.
 - **The library** holds what its collectors have collected. Every
   collector has run live from a development machine, but none has run in
   the deployed worker against Postgres, and its history is empty until the
@@ -1249,6 +1397,11 @@ reset --hard` rewrites them all.
    ```bash
    fly secrets set -a <web-app-name> CLERK_SECRET_KEY=... CLERK_WEBHOOK_SECRET=placeholder-until-step-7
    ```
+   Billing and emails ("Trial, billing and emails"; DEPLOY.md has the
+   Stripe and SES steps): `STRIPE_SECRET_KEY` on both apps,
+   `STRIPE_PRICE_ID` and `STRIPE_WEBHOOK_SECRET` on the web app, and
+   `CLERK_SECRET_KEY`, `SES_FROM_ADDRESS` and `CONNECTOR_PUBLIC_ORIGIN` on
+   the worker (it sends the emails).
    For the Claude and ChatGPT connector, also on the web app only, its
    public origin (no path; the connector's server URL is this plus
    `/api/mcp`; the connector refuses to answer in production without it).
@@ -1286,9 +1439,11 @@ reset --hard` rewrites them all.
    `https://<web-app-name>.fly.dev/api/webhooks/clerk`, subscribed to
    `organization.*` and `organizationMembership.*`. Copy the real signing
    secret and `fly secrets set CLERK_WEBHOOK_SECRET=<real value> -a <web-app-name>`.
-8. Open the app, sign up, create your firm's organization. If the tenant
-   doesn't get created, the app's first-load message will say so: the
-   webhook from step 7 isn't reaching it yet.
+8. Open the app, sign up, and create your firm in the Create firm form (the
+   tenant and its free month are written at once, without waiting for the
+   webhook). For a firm created in the Clerk dashboard instead, the app
+   offers a "Set up the firm" button while the webhook from step 7 has not
+   reached it yet.
 
 Then work through "5. First deploy checklist" against the deployed apps,
 with synthetic data.
@@ -1385,6 +1540,36 @@ figures in `fly.worker.toml` are estimates until the load items are done.
 - [ ] **Escalation flags.** A completed run with flags shows the red callout
   above the report and the "N escalation flags" badge on the collapsed row,
   including runs completed before this change.
+
+**Billing and emails** (in Stripe test mode, with a test card)
+
+- [ ] **Signup.** A new user signs up, creates a firm from the Create firm
+  form, lands on `/connect`, and the Clerk dashboard shows them as
+  `org:owner_admin`; `tenant_billing` has the firm's row with
+  `trial_ends_at` 30 days out and `audit_logs` has `billing.trial_started`.
+  The welcome email arrives (or, without `SES_FROM_ADDRESS`, the worker logs
+  that it skipped it).
+- [ ] **Checkout.** Subscribe on the Billing page: Stripe's page shows one
+  seat per member and the trial end; after paying with `4242 4242 4242 4242`
+  the webhook's `checkout.session.completed` and
+  `customer.subscription.created` arrive (Stripe dashboard, Webhooks), the
+  Billing page says Subscribed, and the confirmation email arrives.
+- [ ] **Seats.** Invite a member: the subscription's quantity in Stripe goes
+  up within seconds (`billing.subscription_updated` with `seats_synced`);
+  remove them: it goes down.
+- [ ] **Portal.** Manage billing opens Stripe's portal (it must be activated
+  in the dashboard first); cancel at period end there and the Billing page
+  says Subscription ending.
+- [ ] **Lock.** Set a test firm's `trial_ends_at` to yesterday and its
+  `subscription_status` to null in the database: every page shows the lock
+  screen, the Billing page still opens, a skill run is refused, and the
+  connector's `tools/list` offers `get_connection_info` only. The next
+  daily job (or `boss.send("billing-daily")` from a script) records
+  `billing.locked` and sends the trial-ended email once.
+- [ ] **Failed payment.** With Stripe's test clock or the `4000 0000 0000 0341`
+  card on a renewal, `invoice.payment_failed` sets `past_due_since`, the
+  banner shows the grace period's end, and the payment-failed email
+  arrives; a paid invoice clears it and the receipt arrives.
 
 **Uploads and the tools**
 

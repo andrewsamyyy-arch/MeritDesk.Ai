@@ -442,6 +442,76 @@ export const connectorUnrecognizedClients = pgTable("connector_unrecognized_clie
 }));
 
 // ---------------------------------------------------------------------------
+// Billing (src/lib/billing/, README "Trial, billing and emails"): every firm
+// gets a free month, then pays per member through Stripe. The free month is
+// kept here, not in Stripe; Stripe holds the subscription, and the webhook
+// (src/app/api/webhooks/stripe/route.ts) copies what the app needs into
+// tenant_billing. Migration 0014.
+// ---------------------------------------------------------------------------
+
+/**
+ * One row per tenant (created with the tenant, backfilled for earlier
+ * tenants by the migration). getEntitlement (src/lib/billing/entitlement.ts)
+ * derives the firm's state from it: an active or trialing Stripe
+ * subscription wins; otherwise the free month until trial_ends_at; a failed
+ * payment gets a grace period from past_due_since; anything else is locked.
+ */
+export const tenantBilling = pgTable("tenant_billing", {
+  tenantId: uuid("tenant_id").primaryKey().references(() => tenants.id, { onDelete: "cascade" }),
+  // The free month ends here (tenant creation plus TRIAL_DAYS).
+  trialEndsAt: timestamp("trial_ends_at", { withTimezone: true }).notNull(),
+  stripeCustomerId: text("stripe_customer_id"),
+  stripeSubscriptionId: text("stripe_subscription_id"),
+  // The subscription's one item, whose quantity is the seat count (updated without a retrieve).
+  stripeSubscriptionItemId: text("stripe_subscription_item_id"),
+  // Stripe's subscription status as last reported: trialing, active, past_due, canceled, unpaid, ...; null before any subscription.
+  subscriptionStatus: text("subscription_status"),
+  // Seats billed: the firm's member count, kept in step by the Clerk webhook and the daily job.
+  seats: integer("seats").notNull().default(1),
+  currentPeriodEnd: timestamp("current_period_end", { withTimezone: true }),
+  cancelAtPeriodEnd: boolean("cancel_at_period_end").notNull().default(false),
+  // When a payment last failed and was not made good since: the grace period (PAST_DUE_GRACE_DAYS) runs from here.
+  pastDueSince: timestamp("past_due_since", { withTimezone: true }),
+  // When the app recorded the firm as locked (trial ended without a subscription, or the subscription ended); null while not locked.
+  lockedAt: timestamp("locked_at", { withTimezone: true }),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+}, (t) => ({
+  customerIdx: uniqueIndex("tenant_billing_customer_idx").on(t.stripeCustomerId),
+  subscriptionIdx: uniqueIndex("tenant_billing_subscription_idx").on(t.stripeSubscriptionId),
+}));
+
+/**
+ * Every email the app sent a firm (src/lib/email/): one row per tenant, kind
+ * and dedupe key, which is what makes each reminder go out once (a trial
+ * reminder is keyed by the trial end it announces, a receipt by its invoice).
+ * Recipients' addresses are read from Clerk when sending and never stored;
+ * only how many there were.
+ */
+export const emailSends = pgTable("email_sends", {
+  id: uuid("id").primaryKey().defaultRandom(),
+  tenantId: uuid("tenant_id").notNull().references(() => tenants.id, { onDelete: "cascade" }),
+  kind: text("kind").notNull(), // an EmailKind (src/lib/email/templates.ts)
+  dedupeKey: text("dedupe_key").notNull().default(""),
+  recipientCount: integer("recipient_count").notNull().default(0),
+  providerMessageId: text("provider_message_id"),
+  sentAt: timestamp("sent_at", { withTimezone: true }).notNull().defaultNow(),
+}, (t) => ({
+  tenantKindKeyIdx: uniqueIndex("email_sends_tenant_kind_key_idx").on(t.tenantId, t.kind, t.dedupeKey),
+}));
+
+/**
+ * Stripe event ids the webhook has taken, so a redelivered event is answered
+ * without being applied twice. Global (not tenant data): written only in
+ * service context by the webhook, which is the one reader too.
+ */
+export const stripeWebhookEvents = pgTable("stripe_webhook_events", {
+  eventId: text("event_id").primaryKey(),
+  eventType: text("event_type").notNull(),
+  receivedAt: timestamp("received_at", { withTimezone: true }).notNull().defaultNow(),
+});
+
+// ---------------------------------------------------------------------------
 // Legal-update monitoring (src/services/monitoring/): the platform version of
 // the eoir-weekly-update skill. legal_update_runs, legal_update_source_checks
 // and legal_updates are GLOBAL, one copy for every firm and not tenant data:

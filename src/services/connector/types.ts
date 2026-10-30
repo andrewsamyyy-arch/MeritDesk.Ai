@@ -1,5 +1,6 @@
 import type { z } from "zod";
 import type { CallToolResult, ToolAnnotations } from "@modelcontextprotocol/sdk/types.js";
+import type { Entitlement } from "@/lib/billing/entitlement";
 import type { ConnectorSettingsView } from "@/lib/connector/settings";
 import type { MembershipRole } from "@/lib/roles";
 import type { RateLimitResult, RateLimitRule } from "./rate-limit";
@@ -62,6 +63,8 @@ export type ConnectorAuthenticator = (request: Request, options?: { fresh?: bool
  */
 export type ConnectorDeps = {
   settings: (tenantId: string) => Promise<ConnectorSettingsView>;
+  /** The firm's billing state (src/lib/billing/entitlement.ts): a locked firm gets get_connection_info only. */
+  entitlement: (tenantId: string) => Promise<Entitlement>;
   rateLimit: (tenantId: string, rules: RateLimitRule[]) => Promise<RateLimitResult>;
   /** Notes a token from a client not on the allow list, for the Firm page (src/lib/connector/unrecognized-clients.ts). */
   recordUnrecognizedClient: (tenantId: string, clientId: string, userId: string) => Promise<void>;
@@ -88,6 +91,10 @@ export type ConnectorDeps = {
 export type ConnectorToolContext = {
   identity: ConnectorIdentity;
   settings: ConnectorSettingsView;
+  /** Whether the firm's free month or subscription allows the tools now; read once per request. */
+  entitlement: Entitlement;
+  /** <public origin>/billing: where the firm subscribes (payment never happens inside Claude). */
+  billingUrl: string;
   deps: ConnectorDeps;
   /** The same request authenticated again with no cache (ConnectorAuthenticator's fresh option). */
   reauthenticate: () => Promise<ConnectorIdentity>;

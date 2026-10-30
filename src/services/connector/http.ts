@@ -145,9 +145,13 @@ export async function handleConnectorRequest(
     await noteUnrecognizedClient(options.deps, identity.tenantId, identity.oauthClientId, identity.userId);
   }
 
+  // The firm's switches and its billing state (free month, subscription,
+  // locked), read once for this request; a locked firm gets
+  // get_connection_info only (./server.ts).
   let settings;
+  let entitlement;
   try {
-    settings = await options.deps.settings(identity.tenantId);
+    [settings, entitlement] = await Promise.all([options.deps.settings(identity.tenantId), options.deps.entitlement(identity.tenantId)]);
   } catch (err) {
     console.error(`[connector] firm settings could not be read: ${safeErrorMessage(err)}`);
     return jsonResponse(503, { error: "server_error", error_description: "The app could not be reached. Try again." }, { "retry-after": "5" });
@@ -155,6 +159,8 @@ export async function handleConnectorRequest(
   const server = createConnectorServer({
     identity,
     settings,
+    entitlement,
+    billingUrl: `${origin}/billing`,
     deps: options.deps,
     // Headers only: the body has been read, and authentication never needs it.
     reauthenticate: () => options.authenticate(new Request(request.url, { headers: request.headers }), { fresh: true }),

@@ -2,6 +2,7 @@
 
 import { revalidatePath } from "next/cache";
 import { EDITOR_ROLES, ForbiddenRoleError, getCurrentTenant, requireRole } from "@/lib/tenant";
+import { requireEntitled } from "@/lib/billing/entitlement";
 import {
   createMatter,
   addMatterParty,
@@ -23,6 +24,8 @@ const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 export async function createMatterAction(input: unknown) {
   const { tenant, membership, userId } = await getCurrentTenant();
   requireRole(membership, EDITOR_ROLES, "create matters");
+  // Work that a locked firm (free month or subscription ended) may not start; the message says to subscribe.
+  await requireEntitled(tenant.id, "create matters");
   const parsed = newMatterInputSchema.safeParse(input);
   if (!parsed.success) throw new Error(matterIssuesMessage(parsed.error));
   const row = await createMatter(tenant.id, userId, parsed.data);
@@ -91,6 +94,7 @@ export async function initiateDocumentUploadAction(params: {
   }
   const { tenant, membership, userId } = await getCurrentTenant();
   requireRole(membership, EDITOR_ROLES, "upload documents");
+  await requireEntitled(tenant.id, "upload documents");
   const result = await initiateDocumentUpload({
     tenantId: tenant.id,
     matterId: params.matterId,
@@ -116,6 +120,7 @@ export async function requestDocumentIngestAction(documentId: string) {
   }
   const { tenant, membership } = await getCurrentTenant();
   requireRole(membership, EDITOR_ROLES, "queue document scans");
+  await requireEntitled(tenant.id, "queue document scans");
   const { matterId } = await requestDocumentIngest(tenant.id, documentId);
   revalidatePath(`/matters/${matterId}`);
 }

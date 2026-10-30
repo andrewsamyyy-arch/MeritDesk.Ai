@@ -59,6 +59,21 @@ are absent from `tools/list`, and a call to one is refused with a message
 saying why (for an unrecognized client, that the client id is not on the
 platform's list, naming it).
 
+**Locked firms.** Every firm gets a free month, then pays per member on the
+website (README "Trial, billing and emails"). While a firm is locked (the
+free month ended without a subscription, the subscription was canceled or
+went unpaid, or a failed payment's grace period ran out), `tools/list`
+offers `get_connection_info` only, and every other call, library tools
+included, is refused with the state and the Billing page's URL
+(`CONNECTOR_PUBLIC_ORIGIN` plus `/billing`). `get_connection_info` always
+states where the firm stands (days left in the free month, the next
+payment, a failed payment's grace period, or the lock). Subscribing and
+paying happen only on the website, never in Claude or ChatGPT: the
+connector names the page and nothing more. Refusals for a locked firm
+write nothing to the audit log. The state is read once per request
+(`ConnectorDeps.entitlement`), so a payment that lands takes effect on the
+next call.
+
 Every tool has a `title` and `readOnlyHint`/`destructiveHint` (the Claude
 directory requirement); read-only tools also say `idempotentHint: true` and
 `openWorldHint: false` (ChatGPT uses these for confirmation behavior).
@@ -124,9 +139,12 @@ pinned to the scanned version, and each one (and each refusal) writes
 
 ## 2. How a firm connects
 
-**The firm's owner/admin, once (in the app).** Firm page, section "Claude and
-ChatGPT connector". It shows the server URL to give members (or says the
-server's public origin is not configured). The library tools need nothing.
+**The firm's owner/admin, once (in the app).** The Connect page (`/connect`,
+where a new firm lands after creating itself, and what the welcome email,
+the landing page and the Firm page link to) shows the server URL with a
+copy button and the steps below for Claude and ChatGPT. The Firm page,
+section "Claude and ChatGPT connector", holds the switches. The library
+tools need nothing.
 To turn case work on, read the disclosure, tick the acknowledgment, and
 select Turn case work on. Download links are a second switch, off by
 default. Both are audited (`connector_settings.update`). The disclosure is
@@ -292,7 +310,7 @@ client and web machine.
 
 | Variable | Default | What it does |
 | --- | --- | --- |
-| `CONNECTOR_PUBLIC_ORIGIN` | none (required in production) | The app's public origin, for example `https://app.example.com` (no path). The protected resource metadata's `resource` must equal the server URL the member entered exactly, and the Firm page shows `<origin>/api/mcp`. In production, without it (or with an invalid value) the connector and its metadata answer 500 and log why: the origin is never built from the request's `Host` or `X-Forwarded-Host`, which the caller controls. In development the request's host is used, and those responses say `Vary: Host, X-Forwarded-Host, X-Forwarded-Proto` |
+| `CONNECTOR_PUBLIC_ORIGIN` | none (required in production) | The app's public origin, for example `https://app.example.com` (no path). The protected resource metadata's `resource` must equal the server URL the member entered exactly, and the Firm and Connect pages show `<origin>/api/mcp`. In production, without it (or with an invalid value) the connector and its metadata answer 500 and log why: the origin is never built from the request's `Host` or `X-Forwarded-Host`, which the caller controls. In development the request's host is used, and those responses say `Vary: Host, X-Forwarded-Host, X-Forwarded-Proto`. Also the origin of the Billing page a locked firm is pointed to (`<origin>/billing`) and of the links in the app's emails |
 | `CONNECTOR_ALLOWED_CLIENT_IDS` | none | Recognized OAuth client ids (above) |
 | `CONNECTOR_ALLOWED_CLIENT_ID_PREFIXES` | none | Recognized CIMD client id prefixes (above) |
 | `CONNECTOR_REQUIRED_SCOPE` | `practice:connector` | The custom Clerk scope every token must carry. An invalid value (characters a scope cannot hold) falls back to the default |

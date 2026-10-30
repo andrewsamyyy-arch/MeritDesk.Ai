@@ -2,6 +2,7 @@
 
 import { revalidatePath } from "next/cache";
 import { getCurrentTenant } from "@/lib/tenant";
+import { EntitlementLockedError, requireEntitled } from "@/lib/billing/entitlement";
 import { importFromOfficialSite, isLibraryImportAdmin, LibraryImportForbiddenError } from "@/services/library/import-service";
 import { IMPORT_MAX_BYTES } from "@/services/library/manual-import";
 
@@ -38,6 +39,13 @@ function text(value: FormDataEntryValue | null): string {
 export async function importFromOfficialSiteAction(_previous: ImportActionState, formData: FormData): Promise<ImportActionState> {
   const { tenant, userId } = await getCurrentTenant();
   if (!isLibraryImportAdmin(userId)) return { ok: false, message: new LibraryImportForbiddenError().message };
+  // The operator imports from a firm's session; a locked firm (free month or subscription ended) imports nothing.
+  try {
+    await requireEntitled(tenant.id, "import into the library");
+  } catch (err) {
+    if (err instanceof EntitlementLockedError) return { ok: false, message: err.message };
+    throw err;
+  }
 
   const code = text(formData.get("source"));
   const url = text(formData.get("url"));

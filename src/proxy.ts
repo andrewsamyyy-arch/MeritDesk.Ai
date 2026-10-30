@@ -1,8 +1,18 @@
 import { clerkMiddleware, createRouteMatcher } from "@clerk/nextjs/server";
 
 const isPublicRoute = createRouteMatcher([
+  // The landing page (src/app/(app)/layout.tsx shows it to a visitor
+  // without a session and the app to everyone else) and the public pages
+  // under src/app/(public). Exactly these paths; everything else under the
+  // app needs a session.
+  "/",
+  "/pricing",
+  "/terms",
+  "/privacy",
   "/sign-in(.*)",
   "/sign-up(.*)",
+  // Clerk's org-sync webhook and Stripe's billing webhook, each of which
+  // verifies its own signature.
   "/api/webhooks(.*)",
   // The connector (docs/CONNECTORS.md): Claude and ChatGPT call it with an
   // OAuth access token, never a session, and its handler authenticates every

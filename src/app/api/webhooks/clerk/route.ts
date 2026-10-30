@@ -2,8 +2,12 @@ import { headers } from "next/headers";
 import { Webhook } from "svix";
 import { eq } from "drizzle-orm";
 import { withServiceContext } from "@/db/client";
-import { tenants, memberships } from "@/db/schema";
+import { tenants } from "@/db/schema";
+import { SYSTEM_ACTORS } from "@/lib/audit/service";
+import { readTenantBilling } from "@/lib/billing/store";
+import { syncSeatsQuietly } from "@/lib/billing/seats";
 import { mapClerkRole } from "@/lib/roles";
+import { queueWelcomeEmail, removeMembership, upsertMembership, upsertTenantFromOrganization } from "@/lib/tenants/provision";
 
 // Keeps tenants and memberships in step with Clerk. memberships.role is a
 // copy for the record: authorization reads the role from the user's Clerk
@@ -11,6 +15,13 @@ import { mapClerkRole } from "@/lib/roles";
 // delivery that fails, is retried late or arrives out of order cannot leave
 // anyone with a role Clerk no longer gives them. What this webhook decides
 // is whether a membership row exists at all.
+//
+// A new organization gets its tenant and its free month here
+// (src/lib/tenants/provision.ts) unless the create-firm action already
+// wrote them, and its welcome email is queued with a delay so the
+// membership events land first. A membership change also sets the firm's
+// Stripe seats to its member count when it has a subscription
+// (src/lib/billing/seats.ts), after the rows are committed.
 
 type ClerkWebhookEvent = {
   type: string;
@@ -46,27 +57,20 @@ export async function POST(req: Request) {
     return new Response("Invalid signature", { status: 400 });
   }
 
+  // What to do once the transaction has committed: the welcome email for a
+  // tenant created here, and the seat sync for a membership change.
+  let welcome: { id: string; name: string; trialEndsAt: Date } | null = null;
+  let seatsTenantId: string | null = null;
+
   await withServiceContext(async (tx) => {
     switch (evt.type) {
       case "organization.created":
       case "organization.updated": {
-        const org = evt.data as { id: string; name: string; slug: string };
-        const existing = await tx
-          .select()
-          .from(tenants)
-          .where(eq(tenants.clerkOrgId, org.id))
-          .limit(1);
-        if (existing.length === 0) {
-          await tx.insert(tenants).values({
-            name: org.name,
-            slug: org.slug,
-            clerkOrgId: org.id,
-          });
-        } else {
-          await tx
-            .update(tenants)
-            .set({ name: org.name, slug: org.slug, updatedAt: new Date() })
-            .where(eq(tenants.clerkOrgId, org.id));
+        const org = evt.data as { id: string; name: string; slug: string | null };
+        const { tenant, created } = await upsertTenantFromOrganization(tx, { id: org.id, name: org.name, slug: org.slug }, SYSTEM_ACTORS.orgSync);
+        if (created) {
+          const billing = await readTenantBilling(tx, tenant.id);
+          welcome = { id: tenant.id, name: tenant.name, trialEndsAt: billing?.trialEndsAt ?? new Date() };
         }
         break;
       }
@@ -88,25 +92,8 @@ export async function POST(req: Request) {
           console.error(`organizationMembership event for unknown org ${orgId}; ignoring`);
           break;
         }
-
-        const existing = await tx
-          .select()
-          .from(memberships)
-          .where(eq(memberships.tenantId, tenant.id))
-          .then((rows) => rows.filter((r) => r.userId === clerkUserId));
-
-        if (existing.length === 0) {
-          await tx.insert(memberships).values({
-            tenantId: tenant.id,
-            userId: clerkUserId,
-            role,
-          });
-        } else {
-          await tx
-            .update(memberships)
-            .set({ role })
-            .where(eq(memberships.id, existing[0].id));
-        }
+        await upsertMembership(tx, tenant.id, clerkUserId, role);
+        seatsTenantId = tenant.id;
         break;
       }
 
@@ -121,15 +108,8 @@ export async function POST(req: Request) {
         const tenantRows = await tx.select().from(tenants).where(eq(tenants.clerkOrgId, orgId)).limit(1);
         const tenant = tenantRows[0];
         if (!tenant) break;
-
-        const existing = await tx
-          .select()
-          .from(memberships)
-          .where(eq(memberships.tenantId, tenant.id))
-          .then((rows) => rows.filter((r) => r.userId === clerkUserId));
-        for (const row of existing) {
-          await tx.delete(memberships).where(eq(memberships.id, row.id));
-        }
+        await removeMembership(tx, tenant.id, clerkUserId);
+        seatsTenantId = tenant.id;
         break;
       }
 
@@ -138,6 +118,9 @@ export async function POST(req: Request) {
         break;
     }
   });
+
+  if (welcome) await queueWelcomeEmail(welcome, { delaySeconds: 60 });
+  if (seatsTenantId) await syncSeatsQuietly(seatsTenantId, SYSTEM_ACTORS.orgSync);
 
   return new Response("ok", { status: 200 });
 }

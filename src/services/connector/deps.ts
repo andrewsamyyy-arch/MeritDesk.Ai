@@ -1,5 +1,6 @@
 import "server-only";
 import { withGlobalReadContext } from "@/db/client";
+import { readEntitlement } from "@/lib/billing/entitlement";
 import { getConnectorSettings } from "@/lib/connector/settings";
 import {
   getMatterCaseTypeForConnector,
@@ -22,6 +23,7 @@ import type { ConnectorDeps } from "./types";
 // library tools read it), tenant data through withTenantContext.
 export const defaultConnectorDeps: ConnectorDeps = {
   settings: getConnectorSettings,
+  entitlement: (tenantId) => readEntitlement(tenantId),
   rateLimit: takeRateLimitTokens,
   recordUnrecognizedClient: (tenantId, clientId, userId) => recordUnrecognizedConnectorClient(tenantId, clientId, userId),
   library: {

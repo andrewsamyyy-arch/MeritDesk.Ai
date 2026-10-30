@@ -7,7 +7,7 @@ import { callRules } from "./rate-limit";
 import { ACCOUNT_TOOLS } from "./tools/account";
 import { CASE_WORK_TOOLS } from "./tools/case-work";
 import { LIBRARY_TOOLS } from "./tools/library";
-import { errorResult, unrecognizedClientMessage } from "./tools/results";
+import { errorResult, lockedFirmMessage, unrecognizedClientMessage } from "./tools/results";
 import { ConnectorAuthError, type ConnectorTool, type ConnectorToolContext } from "./types";
 
 // One MCP server per HTTP request (the endpoint is stateless, see ./http.ts),
@@ -18,6 +18,11 @@ import { ConnectorAuthError, type ConnectorTool, type ConnectorToolContext } fro
 // so a client that remembers an older list gets nothing more. The tools
 // that change something or hand out a document (freshIdentity) re-check the
 // caller with Clerk, with no cache, before they run.
+// A firm whose free month or subscription has ended (ctx.entitlement,
+// src/lib/billing/entitlement.ts) is offered get_connection_info only, and
+// every other call is refused with the state and the billing page's URL:
+// subscribing happens on the website, never here. Refusals write nothing
+// to the audit log.
 // Each call is rate limited, validated against the tool's schema, and its
 // errors come back as tool errors with a message, never a stack.
 
@@ -32,6 +37,7 @@ const ALL_TOOLS: readonly ConnectorTool[] = [...ACCOUNT_TOOLS, ...LIBRARY_TOOLS,
 /** The tools this caller may see and call now. */
 export function availableTools(ctx: ConnectorToolContext): ConnectorTool[] {
   return ALL_TOOLS.filter((tool) => {
+    if (ctx.entitlement.state === "locked" && tool.group !== "account") return false;
     if (tool.group === "case_work" && (!ctx.settings.caseWorkActive || !ctx.identity.clientAllowed)) return false;
     return tool.availableTo ? tool.availableTo(ctx) : true;
   });
@@ -77,6 +83,9 @@ export async function callConnectorTool(name: string, args: unknown, ctx: Connec
   const tool = availableTools(ctx).find((t) => t.name === name);
   if (!tool) {
     const known = ALL_TOOLS.find((t) => t.name === name);
+    if (known && ctx.entitlement.state === "locked") {
+      return errorResult(lockedFirmMessage(ctx.entitlement, ctx.billingUrl));
+    }
     if (known?.group === "case_work" && ctx.settings.caseWorkActive && !ctx.identity.clientAllowed) {
       return errorResult(unrecognizedClientMessage(ctx.identity.oauthClientId));
     }

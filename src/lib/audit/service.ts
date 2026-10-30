@@ -73,6 +73,23 @@ export const AUDIT_ACTIONS = {
    * data to a third party. Never the arguments' text or what the tool returned.
    */
   connectorToolCall: "connector.tool_call",
+  /** The firm's free month started (with the tenant); after.trialEndsAt. */
+  billingTrialStarted: "billing.trial_started",
+  /** An owner/admin was sent to Stripe Checkout to subscribe; after holds the seats and whether the first charge is deferred to the trial's end. */
+  billingCheckoutStarted: "billing.checkout_started",
+  /** An owner/admin opened the Stripe Customer Portal (cards, invoices, cancellation). */
+  billingPortalOpened: "billing.portal_opened",
+  /**
+   * The Stripe webhook changed what the app knows of the subscription (resource_id is the subscription id); before/after
+   * hold subscriptionStatus, seats, cancelAtPeriodEnd and currentPeriodEnd, after.event the Stripe event type.
+   */
+  billingSubscriptionUpdated: "billing.subscription_updated",
+  /** Stripe reported a failed payment (after.invoiceId, after.graceEndsAt); the grace period began. */
+  billingPaymentFailed: "billing.payment_failed",
+  /** The firm became locked (after.reason: trial_ended, subscription_canceled, subscription_unpaid, grace_ended). */
+  billingLocked: "billing.locked",
+  /** A locked firm regained access (after.reason: the entitlement reason now). */
+  billingUnlocked: "billing.unlocked",
 } as const;
 
 export type AuditAction = (typeof AUDIT_ACTIONS)[keyof typeof AUDIT_ACTIONS];
@@ -91,6 +108,12 @@ export const SYSTEM_ACTORS = {
   stuckRunSweeper: "system:stuck-run-sweeper",
   /** A worker shutting down (SIGTERM/SIGINT) with a run still in progress (src/worker.ts). */
   workerShutdown: "system:worker-shutdown",
+  /** The Stripe webhook applying an event (src/lib/billing/stripe-webhook.ts). */
+  stripeWebhook: "system:stripe-webhook",
+  /** The daily billing job: locks, reminders, seat reconciliation (src/lib/billing/daily.ts). */
+  billingDaily: "system:billing-daily",
+  /** The Clerk org-sync webhook creating a tenant and starting its free month. */
+  orgSync: "system:org-sync",
 } as const;
 
 export type AuditResourceType =
@@ -105,7 +128,8 @@ export type AuditResourceType =
   | "legal_update"
   | "legal_update_run"
   | "connector_settings"
-  | "connector_tool";
+  | "connector_tool"
+  | "billing";
 
 export type AuditEvent = {
   tenantId: string;

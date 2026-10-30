@@ -41,6 +41,14 @@ export const FIRM_IDENTITY_EDIT_ROLES: readonly MembershipRole[] = ["owner_admin
  */
 export const CONNECTOR_SETTINGS_ROLES: readonly MembershipRole[] = ["owner_admin"];
 
+/**
+ * Roles that may subscribe the firm and manage its billing (src/lib/billing/):
+ * start Stripe Checkout and open the Customer Portal. Paying for the firm's
+ * seats is the owner/admin's decision; every member sees the Billing page's
+ * state and is told to ask the owner.
+ */
+export const BILLING_ROLES: readonly MembershipRole[] = ["owner_admin"];
+
 const MEMBERSHIP_ROLES: readonly MembershipRole[] = ["owner_admin", "attorney", "paralegal", "read_only"];
 
 export function isMembershipRole(value: unknown): value is MembershipRole {

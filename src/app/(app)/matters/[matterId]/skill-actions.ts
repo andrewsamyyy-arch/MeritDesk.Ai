@@ -2,6 +2,7 @@
 
 import { revalidatePath } from "next/cache";
 import { EDITOR_ROLES, ForbiddenRoleError, getCurrentTenant, requireRole } from "@/lib/tenant";
+import { EntitlementLockedError, requireEntitled } from "@/lib/billing/entitlement";
 import { MAX_ATTORNEY_NOTE_CHARS } from "@/lib/skill-runs/snapshot";
 import { enqueueSkillRun, retrySkillRun, SkillRunRequestError } from "@/services/skill-runner/run";
 import { getSkillModule, isSupportedSkillName } from "@/services/skill-runner/skills";
@@ -43,6 +44,8 @@ export async function triggerSkillRunAction(
   const { tenant, membership, userId } = await getCurrentTenant();
   try {
     requireRole(membership, EDITOR_ROLES, "run skills");
+    // A locked firm (free month or subscription ended) queues no runs: they spend the platform's model budget.
+    await requireEntitled(tenant.id, "run skills");
     await enqueueSkillRun({
       tenantId: tenant.id,
       matterId,
@@ -53,7 +56,9 @@ export async function triggerSkillRunAction(
     });
     return { ok: true };
   } catch (err) {
-    if (err instanceof SkillRunRequestError || err instanceof ForbiddenRoleError) return { ok: false, error: err.message };
+    if (err instanceof SkillRunRequestError || err instanceof ForbiddenRoleError || err instanceof EntitlementLockedError) {
+      return { ok: false, error: err.message };
+    }
     throw err;
   } finally {
     // Revalidate even on failure to enqueue: a failed row still belongs in the list.
@@ -76,6 +81,7 @@ export async function retrySkillRunAction(skillRunId: string): Promise<ActionRes
   const { tenant, membership, userId } = await getCurrentTenant();
   try {
     requireRole(membership, EDITOR_ROLES, "retry skill runs");
+    await requireEntitled(tenant.id, "retry skill runs");
     const { matterId } = await retrySkillRun({
       tenantId: tenant.id,
       skillRunId,
@@ -85,7 +91,9 @@ export async function retrySkillRunAction(skillRunId: string): Promise<ActionRes
     revalidatePath(`/matters/${matterId}`);
     return { ok: true };
   } catch (err) {
-    if (err instanceof SkillRunRequestError || err instanceof ForbiddenRoleError) return { ok: false, error: err.message };
+    if (err instanceof SkillRunRequestError || err instanceof ForbiddenRoleError || err instanceof EntitlementLockedError) {
+      return { ok: false, error: err.message };
+    }
     throw err;
   }
 }
