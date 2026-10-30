@@ -48,7 +48,7 @@ export function connectorScopes(): string[] {
 }
 
 /** Display name in the metadata and the MCP initialize response. */
-export const CONNECTOR_NAME = "Immigration Practice Platform";
+export const CONNECTOR_NAME = "MeritDesk.AI";
 
 function listEnv(name: string): string[] {
   return (process.env[name] ?? "")

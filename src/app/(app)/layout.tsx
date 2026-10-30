@@ -38,7 +38,7 @@ export default async function AppLayout({ children }: { children: React.ReactNod
       <header className="flex items-center justify-between border-b border-black/10 px-6 py-3 dark:border-white/10">
         <div className="flex items-center gap-6">
           <span className="font-semibold">
-            Practice Platform
+            MeritDesk.AI
             {firmName && <span className="ml-2 font-normal text-black/60 dark:text-white/60">{firmName}</span>}
           </span>
           {tenantResolved && (

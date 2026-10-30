@@ -120,7 +120,7 @@ export async function callConnectorTool(name: string, args: unknown, ctx: Connec
 /** The MCP server for one request, its tools bound to the caller. */
 export function createConnectorServer(ctx: ConnectorToolContext): Server {
   const server = new Server(
-    { name: "immigration-practice-platform", title: CONNECTOR_NAME, version: SERVER_VERSION },
+    { name: "meritdesk-ai", title: CONNECTOR_NAME, version: SERVER_VERSION },
     { capabilities: { tools: { listChanged: false } }, instructions: INSTRUCTIONS }
   );
   server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: availableTools(ctx).map(toMcpTool) }));

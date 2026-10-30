@@ -14,7 +14,7 @@ const geistMono = Geist_Mono({
 });
 
 export const metadata: Metadata = {
-  title: "Immigration Practice Platform",
+  title: "MeritDesk.AI",
   description: "Attorney work-product review and drafting for immigration matters.",
 };
 
