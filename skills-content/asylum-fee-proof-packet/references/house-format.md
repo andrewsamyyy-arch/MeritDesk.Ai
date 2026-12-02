@@ -121,7 +121,7 @@ editing:
   February 10, 2026; sections 2.1 to 2.4). The older standalone manual put filing in Chapter 3,
   which is what the sample cited; a legacy copy of it is still online under
   justice.gov/eoir/reference-materials/ic, so do not rely on that copy.
-- BIA service block: 126 Northpoint Drive, Room 2020, as ICE lists the Houston office. The [client]
+- BIA service block: 126 Northpoint Drive, Room 2020, as ICE lists the Houston office. The BIA
   sample said Suite 2020.
 - Certificate of service (IC): the name is spelled as in the caption and shown in capitals (the
   sample capitalized only the surname); the A-number is written as in the caption, without "#"; a
