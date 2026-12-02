@@ -1,5 +1,9 @@
 # MeritDesk.AI
 
+**Source available for review only.** This code is public so it can be read
+and evaluated. It is not open source: using, running, hosting, copying or
+redistributing it requires written permission. See [LICENSE](LICENSE).
+
 Multi-tenant SaaS for immigration case review and packet building, built on top of
 the firm's Claude Skills (see `skills-content/`). See `.claude/plans/` (in the
 session that built this) for the original architecture plan — this README is
